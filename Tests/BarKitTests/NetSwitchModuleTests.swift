@@ -73,7 +73,7 @@ struct NetSwitchModuleTests {
     }
 
     @Test("状态映射：Home / Automatic 均为 idle，探测中 checking，networksetup 失败 error")
-    func healthMapping() {
+    func healthMapping() async throws {
         #expect(NetSwitchHealthMapper.health(isChecking: true, lastCommandFailed: false) == .checking)
         #expect(NetSwitchHealthMapper.health(isChecking: false, lastCommandFailed: false) == .idle)
         #expect(NetSwitchHealthMapper.health(isChecking: false, lastCommandFailed: true) == .error)
@@ -88,14 +88,14 @@ struct NetSwitchModuleTests {
             defer { try? FileManager.default.removeItem(at: dir) }
             let bus = SystemEventBus(startMonitoring: false)
             let module = NetSwitchToolModule(context: makeContext(dir: dir, bus: bus), manager: manager, store: ModuleConfigStore(moduleID: "netswitch", directoryURL: dir))
-            module.start(context: makeContext(dir: dir, bus: bus))
+            try await module.start(context: makeContext(dir: dir, bus: bus))
             #expect(module.health != .warning)
-            module.stop()
+            module.stop(reason: .disabled)
         }
     }
 
     @Test("防抖切换：冷却期内不重复切换，成功后广播 locationChanged")
-    func debounceAndEventBroadcast() {
+    func debounceAndEventBroadcast() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-ns-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ModuleConfigStore(moduleID: "netswitch", directoryURL: dir)
@@ -116,7 +116,7 @@ struct NetSwitchModuleTests {
 
         let context = makeContext(dir: dir, bus: bus)
         let module = NetSwitchToolModule(context: context, manager: manager, store: store)
-        module.start(context: context)
+        try await module.start(context: context)
 
         module.evaluateAndSwitch(reason: "测试", force: false)
         #expect(shell.switchCalls == ["Home"])
@@ -134,11 +134,11 @@ struct NetSwitchModuleTests {
         module.evaluateAndSwitch(reason: "强制检测", force: true)
         #expect(shell.switchCalls == ["Home", "Automatic"])
         #expect(events.contains(.locationChanged("Automatic")))
-        module.stop()
+        module.stop(reason: .disabled)
     }
 
     @Test("networksetup 执行失败时映射为 error，恢复后回到 idle")
-    func shellFailureMapsToError() {
+    func shellFailureMapsToError() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-ns-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ModuleConfigStore(moduleID: "netswitch", directoryURL: dir)
@@ -153,7 +153,7 @@ struct NetSwitchModuleTests {
         let bus = SystemEventBus(startMonitoring: false)
         let context = makeContext(dir: dir, bus: bus)
         let module = NetSwitchToolModule(context: context, manager: manager, store: store)
-        module.start(context: context)
+        try await module.start(context: context)
 
         module.evaluateAndSwitch(reason: "失败测试", force: true)
         #expect(module.health == .error)
@@ -161,11 +161,11 @@ struct NetSwitchModuleTests {
         shell.failSwitch = false
         module.evaluateAndSwitch(reason: "恢复测试", force: true)
         #expect(module.health == .idle)
-        module.stop()
+        module.stop(reason: .disabled)
     }
 
     @Test("关闭模块立即停止并复位状态")
-    func stopResetsModule() {
+    func stopResetsModule() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-ns-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let shell = FakeNetSwitchShell()
@@ -173,9 +173,9 @@ struct NetSwitchModuleTests {
         let bus = SystemEventBus(startMonitoring: false)
         let context = makeContext(dir: dir, bus: bus)
         let module = NetSwitchToolModule(context: context, manager: manager)
-        module.start(context: context)
+        try await module.start(context: context)
         #expect(bus.subscriberCount == 1)
-        module.stop()
+        module.stop(reason: .disabled)
         #expect(bus.subscriberCount == 0)
         #expect(module.health == .disabled)
     }

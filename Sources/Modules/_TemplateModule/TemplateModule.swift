@@ -17,18 +17,21 @@ final class TemplateModule: ToolModule {
     let symbolName = "puzzlepiece.extension"
     private(set) var health: ModuleHealth = .idle
     private(set) var statusSummary = "等待启用"
+    private(set) var isRunning = false
     private var context: CoreContext?
 
-    func start(context: CoreContext) {
+    func start(context: CoreContext) async throws {
         self.context = context
+        isRunning = true
         health = .running
         statusSummary = "运行中"
         context.logStore.append("示例模块已启动", level: .info, moduleID: id)
     }
 
-    func stop() {
-        context?.logStore.append("示例模块已停止", level: .info, moduleID: id)
+    func stop(reason: ModuleStopReason) {
+        context?.logStore.append("示例模块已停止（\(reason)）", level: .info, moduleID: id)
         context = nil
+        isRunning = false
         health = .idle
         statusSummary = "等待启用"
     }

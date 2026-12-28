@@ -26,7 +26,7 @@ final class ModuleRegistry: ObservableObject {
     init(context: CoreContext? = nil, factories: [() -> any ToolModule] = []) {
         let resolved = context ?? CoreContext()
         self.context = resolved
-        self.stateStore = ModuleConfigStore(moduleID: "registry", directoryURL: resolved.modulesDirectory)
+        self.stateStore = ModuleConfigStore(moduleID: "registry", directoryURL: BarKitPaths.modulesDirectory)
         self.modules = factories.map { $0() }
         let saved = stateStore.load(RegistryState.self, default: RegistryState())
         self.enabledIDs = Set(modules.filter { saved.enabled[$0.id] ?? true }.map(\.id))
@@ -68,17 +68,22 @@ final class ModuleRegistry: ObservableObject {
         enabledIDs.contains(id)
     }
 
-    func setEnabled(_ enabled: Bool, for id: String) {
+    func setEnabled(_ enabled: Bool, for id: String) async {
         guard let module = module(withID: id), isEnabled(id) != enabled else { return }
         if enabled {
             var next = enabledIDs
             next.insert(id)
             enabledIDs = next
-            module.start(context: context)
-            context.logStore.append("已启用模块 \(module.displayName)", level: .info, moduleID: id)
+            do {
+                try await module.start(context: context)
+                context.logStore.append("已启用模块 \(module.displayName)", level: .info, moduleID: id)
+            } catch {
+                context.logStore.append("启用模块 \(module.displayName) 失败：\(error.localizedDescription)", level: .error, moduleID: id)
+            }
         } else {
             // 立刻停止后台任务与子进程；UI 随 enabledIDs 变化同步隐藏
-            module.stop()
+            module.stop(reason: .disabled)
+            context.cancellationScope(for: id).cancelAll()
             var next = enabledIDs
             next.remove(id)
             enabledIDs = next
@@ -87,26 +92,32 @@ final class ModuleRegistry: ObservableObject {
         persist()
     }
 
-    func startAllEnabled() {
+    /// 逐个启动已启用模块；单个模块启动失败不会阻断其他模块。
+    func startAllEnabled() async {
         for module in enabledModules {
-            module.start(context: context)
+            do {
+                try await module.start(context: context)
+            } catch {
+                context.logStore.append(
+                    "模块 \(module.displayName) 启动失败：\(error.localizedDescription)",
+                    level: .error, moduleID: module.id
+                )
+            }
         }
     }
 
-    /// 退出时并发调用所有已启用模块的 `stop()`。
-    func stopAllEnabled() async {
-        let snapshot = enabledModules
-        await withTaskGroup(of: Void.self) { group in
-            for module in snapshot {
-                group.addTask { @MainActor in module.stop() }
-            }
-            await group.waitForAll()
+    /// 退出时停止所有已启用模块与后台任务。
+    func stopAllEnabled(reason: ModuleStopReason = .appTerminating) {
+        for module in enabledModules {
+            module.stop(reason: reason)
+            context.cancellationScope(for: module.id).cancelAll()
         }
+        context.cancelAllBackgroundWork()
     }
 
     /// `applicationWillTerminate` 的同步兜底（幂等）。
     func stopAllEnabledImmediately() {
-        for module in enabledModules { module.stop() }
+        stopAllEnabled(reason: .appTerminating)
     }
 
     private func persist() {

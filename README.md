@@ -108,7 +108,7 @@ scripts/                    # 构建、签名、安装、DMG、Homebrew Tap 同�
 ## 新增模块
 
 1. 复制 `Sources/Modules/_TemplateModule` 为新 Target 目录，只 import `CoreKit` 与 `ModuleAPI`。
-2. 实现 `@MainActor protocol ToolModule`：提供 `id`、`displayName`、`symbolName`、`health`、`statusSummary`，在 `start(context:)` 启动后台任务并订阅 `context.eventBus`，在 `stop()` 彻底清理，并实现总览卡片、面板与设置视图。
+2. 实现 `@MainActor protocol ToolModule`：提供 `id`、`displayName`、`symbolName`、`health`、`statusSummary`、`isRunning`；在 `start(context:) async throws` 启动后台任务并订阅 `context.eventBus`，在 `stop(reason:)` 彻底清理（区分 `.disabled` 与 `.appTerminating`），把游离 `Task` 注册到 `context.cancellationScope(for:)`，并实现总览卡片、面板与设置视图。`CoreContext` 按 `moduleID` 作用域下发 `configStore(for:)`、`dataDirectory(for:)`、`logsDirectory(for:)`、`keychainStore(for:)`，模块无法访问宿主登录项或其他模块目录。
 3. 在 `Package.swift` 添加 `.target` 并挂入 `BarKitApp` 与 `BarKitTests`；在 `ModuleRegistry.defaultModuleFactories()` 注册工厂闭包。
 4. 通过 `context.eventBus.publish(.locationChanged(...))` 与其他模块联动，不要直接引用其他模块类型。
 

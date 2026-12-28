@@ -58,7 +58,11 @@ struct SettingsWindowView: View {
                 ForEach(registry.modules, id: \.id) { module in
                     Toggle(isOn: Binding(
                         get: { registry.isEnabled(module.id) },
-                        set: { registry.setEnabled($0, for: module.id) }
+                        set: { enabled in
+                            Task { @MainActor in
+                                await registry.setEnabled(enabled, for: module.id)
+                            }
+                        }
                     )) {
                         HStack(spacing: 6) {
                             Image(systemName: module.symbolName)

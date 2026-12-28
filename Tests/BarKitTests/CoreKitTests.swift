@@ -11,6 +11,7 @@ private final class StubModule: ToolModule {
     let symbolName: String = "circle"
     let health: ModuleHealth
     let statusSummary: String = "stub"
+    let isRunning: Bool = false
     var startCount = 0
     var stopCount = 0
 
@@ -20,8 +21,8 @@ private final class StubModule: ToolModule {
         self.health = health
     }
 
-    func start(context: CoreContext) { startCount += 1 }
-    func stop() { stopCount += 1 }
+    func start(context: CoreContext) async throws { startCount += 1 }
+    func stop(reason: ModuleStopReason) { stopCount += 1 }
     func onSystemEvent(_ event: SystemEvent) {}
     func makeOverviewRow() -> AnyView { AnyView(EmptyView()) }
     func makePanelView() -> AnyView { AnyView(EmptyView()) }
@@ -138,5 +139,49 @@ struct CoreKitTests {
         #expect(bus.subscriberCount == 0)
         bus.publish(.sleep)
         #expect(received == 0)
+    }
+
+    // MARK: - 最小权限作用域与取消域
+
+    @Test("CoreContext 按 moduleID 隔离配置、数据、日志与 Keychain 服务")
+    func coreContextScopedCapabilities() {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("barkit-scope-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ctx = CoreContext(
+            logStore: LogStore(persistToDisk: false),
+            modulesDirectory: root.appendingPathComponent("modules", isDirectory: true),
+            logsDirectory: root.appendingPathComponent("logs", isDirectory: true)
+        )
+        let a = ctx.configStore(for: "alpha")
+        let b = ctx.configStore(for: "beta")
+        #expect(a.fileURL.lastPathComponent == "alpha.json")
+        #expect(b.fileURL.lastPathComponent == "beta.json")
+        #expect(a.fileURL != b.fileURL)
+        #expect(ctx.dataDirectory(for: "alpha").lastPathComponent == "alpha")
+        #expect(ctx.dataDirectory(for: "alpha") != ctx.dataDirectory(for: "beta"))
+        #expect(ctx.logsDirectory(for: "alpha").lastPathComponent == "alpha")
+
+        let scope1 = ctx.cancellationScope(for: "alpha")
+        let scope2 = ctx.cancellationScope(for: "beta")
+        #expect(scope1 !== scope2)
+        #expect(ctx.cancellationScope(for: "alpha") === scope1)
+    }
+
+    @Test("模块取消域统一取消任务并执行清理闭包")
+    func cancellationScopeCancelsRegisteredWork() async {
+        let scope = ModuleCancellationScope()
+        var handlerCalls = 0
+        scope.addCancelHandler { handlerCalls += 1 }
+        let task = Task.detached {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            return
+        }
+        scope.add(task)
+        scope.cancelAll()
+        #expect(handlerCalls == 1)
+        #expect(task.isCancelled)
+        scope.cancelAll()
+        #expect(handlerCalls == 1)
     }
 }

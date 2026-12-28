@@ -96,18 +96,21 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         self.manager = manager ?? NetSwitchNetworkManager()
         self.injectedStore = store
         let resolvedContext = context ?? CoreContext()
-        let resolvedStore = store ?? ModuleConfigStore(moduleID: NetSwitchConfig.moduleID, directoryURL: resolvedContext.modulesDirectory)
+        let resolvedStore = store ?? resolvedContext.configStore(for: NetSwitchConfig.moduleID)
         self.store = resolvedStore
         self.config = NetSwitchConfig.load(store: resolvedStore)
         self.debouncer.cooldownSeconds = config.cooldownSeconds
     }
 
-    public func start(context: CoreContext) {
+    public private(set) var isRunning = false
+
+    public func start(context: CoreContext) async throws {
         self.context = context
         if injectedStore == nil {
-            store = ModuleConfigStore(moduleID: id, directoryURL: context.modulesDirectory)
+            store = context.configStore(for: id)
             config = NetSwitchConfig.load(store: store)
         }
+        isRunning = true
         debouncer.cooldownSeconds = config.cooldownSeconds
         lastCommandFailed = false
         health = .idle
@@ -116,13 +119,16 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
             MainActor.assumeIsolated { self?.onSystemEvent(event) }
         }
+        context.cancellationScope(for: id).addCancelHandler { [weak self] in
+            Task { @MainActor in self?.cancelPendingEvaluation() }
+        }
         refreshSnapshotAsync()
         scheduleEvaluation(delay: 1.0, reason: "启动检测")
     }
 
-    public func stop() {
-        pendingWorkItem?.cancel()
-        pendingWorkItem = nil
+    public func stop(reason: ModuleStopReason) {
+        cancelPendingEvaluation()
+        isRunning = false
         if let token = eventToken { context?.eventBus.unsubscribe(token) }
         eventToken = nil
         let notifier = context?.statusNotifier
@@ -133,11 +139,15 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         notifier?.notify()
     }
 
+    private func cancelPendingEvaluation() {
+        pendingWorkItem?.cancel()
+        pendingWorkItem = nil
+    }
+
     public func onSystemEvent(_ event: SystemEvent) {
         switch event {
         case .sleep:
-            pendingWorkItem?.cancel()
-            pendingWorkItem = nil
+            cancelPendingEvaluation()
         case .wake:
             scheduleEvaluation(delay: 3.0, reason: "系统唤醒", force: true)
         case .networkRestored, .networkPathChanged(_):

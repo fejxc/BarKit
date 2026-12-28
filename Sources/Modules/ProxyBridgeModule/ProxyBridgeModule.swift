@@ -65,10 +65,13 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         return viewModel.profiles.compactMap { viewModel.snapshots[$0.id]?.phase }
     }
 
-    public func start(context: CoreContext) {
+    public private(set) var isRunning = false
+
+    public func start(context: CoreContext) async throws {
         self.context = context
+        isRunning = true
         // 旧目录一次性无损复制迁移（不删旧目录）
-        _ = ProxyBridgeDataMigrator.migrateIfNeeded(to: context.modulesDirectory.appendingPathComponent("proxybridge", isDirectory: true))
+        _ = ProxyBridgeDataMigrator.migrateIfNeeded(to: context.dataDirectory(for: id))
 
         // 复用宿主共享 LogStore，避免对 app.log 打开双份 FileHandle；
         // 关闭 CoreKitSystemServices 的内部事件总线订阅，统一由本模块 onSystemEvent 单点分发。
@@ -82,8 +85,9 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         model.showSettingsWindow = { [weak self] in self?.openSettingsWindow() }
         self.viewModel = model
 
-        // 后台异步清扫上次实例崩溃遗留的孤儿 ssh，避免启动期阻塞主线程
-        Task.detached(priority: .utility) {
+        // 后台异步清扫上次实例崩溃遗留的孤儿 ssh，避免启动期阻塞主线程；
+        // 纳入模块取消域，关闭模块时统一取消。
+        let sweepTask = Task.detached(priority: .utility) {
             let orphans = LocalOrphanSweeper.sweep()
             guard !orphans.isEmpty else { return }
             let detail = orphans.map { "PID \($0.pid)" }.joined(separator: "、")
@@ -94,6 +98,7 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
                 )
             }
         }
+        context.cancellationScope(for: id).add(sweepTask)
 
         // 订阅宿主事件总线，响应跨模块联动
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
@@ -109,12 +114,13 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
     /// 用 withObservationTracking 在隧道快照/服务器列表/选中项变化时通知宿主刷新聚合健康度；
     /// 仅当健康等级或摘要文本实际变化时才通知宿主，避免高频快照更新触发全局重绘。
     private func armStateObservation(_ model: AppViewModel, context: CoreContext) {
+        let scope = context.cancellationScope(for: id)
         withObservationTracking {
             _ = model.snapshots
             _ = model.profiles
             _ = model.currentProfileId
         } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 guard let self, self.viewModel === model,
                       self.context?.statusNotifier === context.statusNotifier else { return }
                 self.refreshSummary()
@@ -125,12 +131,14 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
                 }
                 self.armStateObservation(model, context: context)
             }
+            scope.add(task)
         }
     }
 
-    public func stop() {
+    public func stop(reason: ModuleStopReason) {
         if let token = eventToken { context?.eventBus.unsubscribe(token) }
         eventToken = nil
+        isRunning = false
         // 终止全部本模块拥有的 ssh 子进程与定时任务
         viewModel?.shutdown()
         viewModel = nil

@@ -28,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
-        AppEnvironment.shared.registry.startAllEnabled()
+        Task { @MainActor in
+            await AppEnvironment.shared.registry.startAllEnabled()
+        }
 
         // 后台清理或恢复上次更新可能中断的原子切换，并启动宿主自动更新检查。
         Task.detached(priority: .utility) {
@@ -70,12 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !didStopModules else { return .terminateNow }
         didStopModules = true
-        Task { @MainActor in
-            await AppEnvironment.shared.registry.stopAllEnabled()
-            SystemEventBus.shared.stop()
-            NSApp.terminate(nil)
-        }
-        return .terminateLater
+        AppEnvironment.shared.registry.stopAllEnabled(reason: .appTerminating)
+        SystemEventBus.shared.stop()
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

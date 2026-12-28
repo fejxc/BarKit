@@ -86,7 +86,7 @@ final class ProxyBridgeModuleTests {
     // MARK: - 跨模块联动与生命周期
 
     @Test("位置切换、网络恢复与唤醒触发活跃隧道重扫重验，stop 彻底清理")
-    func testCrossModuleEventsAndShutdown() async {
+    func testCrossModuleEventsAndShutdown() async throws {
         let temp = TempDirectory.make()
         defer { temp.removeAll() }
         let profileID = UUID()
@@ -130,7 +130,7 @@ final class ProxyBridgeModuleTests {
             logsDirectory: temp.url
         )
         let module = ProxyBridgeToolModule(context: nil, viewModel: model)
-        module.start(context: context)
+        try await module.start(context: context)
         #expect(module.health == .running)
         let baseDetects = detector.detectCalls
 
@@ -152,7 +152,7 @@ final class ProxyBridgeModuleTests {
         #expect(tunnel.handleNetworkRestorationCalls == 1)
         #expect(tunnel.healthCheckCalls > checksAfterWake)
 
-        module.stop()
+        module.stop(reason: .disabled)
         #expect(tunnel.terminateAllSessionsCalls == 1, Comment(rawValue: "关闭模块必须终止全部隧道子进程"))
         #expect(module.health == .disabled)
         let detectsAfterStop = detector.detectCalls

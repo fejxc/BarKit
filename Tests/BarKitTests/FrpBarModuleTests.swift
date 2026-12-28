@@ -58,7 +58,7 @@ struct FrpBarModuleTests {
     }
 
     @Test("模块启停订阅系统事件并在 stop 时处理 frpc 退出")
-    func lifecycleAndSystemEvents() {
+    func lifecycleAndSystemEvents() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-frp-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = ModuleConfigStore(moduleID: "frpbar", directoryURL: dir)
@@ -71,7 +71,7 @@ struct FrpBarModuleTests {
         let monitor = FrpMonitor(storedConfig: cfg, configStore: store)
         let module = FrpBarToolModule(context: context, monitor: monitor, store: store)
 
-        module.start(context: context)
+        try await module.start(context: context)
         #expect(bus.subscriberCount == 1)
         #expect(module.health == .error) // 配置文件不存在 → configError → .error
 
@@ -79,7 +79,7 @@ struct FrpBarModuleTests {
         bus.publish(.networkRestored)
         bus.publish(.locationChanged("Home"))
 
-        module.stop()
+        module.stop(reason: .disabled)
         #expect(bus.subscriberCount == 0)
         #expect(module.health == .disabled)
         #expect(module.statusSummary == "已关闭")

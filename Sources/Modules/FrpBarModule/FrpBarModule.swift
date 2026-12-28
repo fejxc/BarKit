@@ -31,7 +31,7 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
 
     init(context: CoreContext? = nil, monitor: FrpMonitor? = nil, store: ModuleConfigStore? = nil) {
         let resolvedContext = context ?? CoreContext()
-        let resolvedStore = store ?? ModuleConfigStore(moduleID: FrpBarStoredConfig.moduleID, directoryURL: resolvedContext.modulesDirectory)
+        let resolvedStore = store ?? resolvedContext.configStore(for: FrpBarStoredConfig.moduleID)
         self.monitor = monitor ?? FrpMonitor(storedConfig: nil, configStore: resolvedStore)
         self.statusCancellable = self.monitor.$state
             .combineLatest(self.monitor.$proxies)
@@ -49,8 +49,11 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
             }
     }
 
-    public func start(context: CoreContext) {
+    public private(set) var isRunning = false
+
+    public func start(context: CoreContext) async throws {
         self.context = context
+        isRunning = true
         monitor.start()
         monitor.applyInitialState()
         statusSummary = Self.summary(for: monitor.state, proxies: monitor.proxies, serverText: monitor.config?.serverText)
@@ -62,9 +65,10 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
         context.statusNotifier.notify()
     }
 
-    public func stop() {
+    public func stop(reason: ModuleStopReason) {
         if let token = eventToken { context?.eventBus.unsubscribe(token) }
         eventToken = nil
+        isRunning = false
         // 确保彻底停止托管的 frpc 子进程与定时任务
         monitor.handleAppQuit(forceStop: true)
         editorWindow?.close()
