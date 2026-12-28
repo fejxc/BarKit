@@ -52,16 +52,16 @@ struct FrpBarStoredConfig: Codable, Equatable {
     }
 }
 
-/// frpBar 状态映射：runningOK -> .running，starting -> .checking，
-/// stopped/unknown -> .idle，runningWithError/runningNoAdmin -> .warning，
-/// configError/serverUnreachable/adminAuthFailed -> .error。
+/// frpBar 状态映射：runningOK / runningNoAdmin -> .running，starting -> .checking，
+/// stopped / unknown -> .idle，runningWithError -> .warning，
+/// configError / serverUnreachable / adminAuthFailed -> .error。
 enum FrpHealthMapper {
     static func health(for state: OverallState) -> ModuleHealth {
         switch state {
-        case .runningOK: return .running
+        case .runningOK, .runningNoAdmin: return .running
         case .starting: return .checking
         case .stopped, .unknown: return .idle
-        case .runningWithError, .runningNoAdmin: return .warning
+        case .runningWithError: return .warning
         case .configError, .serverUnreachable, .adminAuthFailed: return .error
         }
     }

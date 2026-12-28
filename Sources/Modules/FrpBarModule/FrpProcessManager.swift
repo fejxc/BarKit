@@ -26,6 +26,8 @@ final class FrpProcessManager: ObservableObject {
     @Published private(set) var managedPID: Int32?
     /// 旧配置迁移而来的 frpc 二进制路径覆盖；nil 时自动探测。
     var frpcBinaryOverride: String?
+    /// 托管 frpc 意外退出时通知上层立即刷新，免去高频轮询。
+    var onManagedExit: (() -> Void)?
 
     private var process: Process?
     private var logHandle: FileHandle?
@@ -138,6 +140,7 @@ final class FrpProcessManager: ObservableObject {
         guard process?.processIdentifier == pid else { return }
         Self.append("===== frpc 已退出（status \(status)，\(Self.timestamp())）=====", to: logHandle)
         cleanup()
+        onManagedExit?()
     }
 
     private static func waitForExit(pid: Int32, timeout: TimeInterval) async {
@@ -159,10 +162,14 @@ final class FrpProcessManager: ObservableObject {
         try FileManager.default.moveItem(at: url, to: previous)
     }
 
-    private static func timestamp() -> String {
+    private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: Date())
+        return formatter
+    }()
+
+    private static func timestamp() -> String {
+        timestampFormatter.string(from: Date())
     }
 
     private static func append(_ line: String, to handle: FileHandle?) {

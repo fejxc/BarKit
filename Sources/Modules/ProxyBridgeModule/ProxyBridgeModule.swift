@@ -36,7 +36,7 @@ enum ProxyBridgeHealthMapper {
 public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
     public let id = "proxybridge"
     public let displayName = "ProxyBridge"
-    public let symbolName = "network.badge.shield.half.filled"
+    public let symbolName = "shield.lefthalf.filled"
 
     @Published public private(set) var statusSummary: String = "尚未连接"
     @Published private(set) var viewModel: AppViewModel?
@@ -49,6 +49,7 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
     private var context: CoreContext?
     private var injectedViewModel: AppViewModel?
     private var eventToken: UUID?
+    private var lastReportedStatus: (health: ModuleHealth, summary: String)?
     private var settingsWindow: NSWindow?
 
     public convenience init() {
@@ -69,32 +70,44 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         // 旧目录一次性无损复制迁移（不删旧目录）
         _ = ProxyBridgeDataMigrator.migrateIfNeeded(to: context.modulesDirectory.appendingPathComponent("proxybridge", isDirectory: true))
 
-        let model = injectedViewModel ?? AppViewModel.live()
+        // 复用宿主共享 LogStore，避免对 app.log 打开双份 FileHandle；
+        // 关闭 CoreKitSystemServices 的内部事件总线订阅，统一由本模块 onSystemEvent 单点分发。
+        let model = injectedViewModel ?? AppViewModel.live(
+            logStore: context.logStore,
+            eventBus: context.eventBus,
+            subscribeToSystemEvents: false,
+            enableUpdates: false
+        )
         model.isEmbeddedInHost = true
         model.showSettingsWindow = { [weak self] in self?.openSettingsWindow() }
         self.viewModel = model
 
-        // 启动清扫上次实例崩溃遗留的孤儿 ssh
-        let orphans = LocalOrphanSweeper.sweep()
-        if !orphans.isEmpty {
+        // 后台异步清扫上次实例崩溃遗留的孤儿 ssh，避免启动期阻塞主线程
+        Task.detached(priority: .utility) {
+            let orphans = LocalOrphanSweeper.sweep()
+            guard !orphans.isEmpty else { return }
             let detail = orphans.map { "PID \($0.pid)" }.joined(separator: "、")
-            model.logStore.append(
-                raw: "启动清扫：终止了上次实例遗留的孤儿 ssh（\(detail)），远端端口随之释放",
-                level: .warning
-            )
+            await MainActor.run {
+                _ = model.logStore.append(
+                    raw: "启动清扫：终止了上次实例遗留的孤儿 ssh（\(detail)），远端端口随之释放",
+                    level: .warning
+                )
+            }
         }
 
         // 订阅宿主事件总线，响应跨模块联动
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
             MainActor.assumeIsolated { self?.onSystemEvent(event) }
         }
-        armStateObservation(model, context: context)
         refreshSummary()
+        lastReportedStatus = (health, statusSummary)
+        armStateObservation(model, context: context)
         context.statusNotifier.notify()
     }
 
     /// AppViewModel 采用 @Observable（Observation），不提供 Combine 的 $snapshots。
-    /// 用 withObservationTracking 在隧道快照/服务器列表/选中项变化时通知宿主刷新聚合健康度。
+    /// 用 withObservationTracking 在隧道快照/服务器列表/选中项变化时通知宿主刷新聚合健康度；
+    /// 仅当健康等级或摘要文本实际变化时才通知宿主，避免高频快照更新触发全局重绘。
     private func armStateObservation(_ model: AppViewModel, context: CoreContext) {
         withObservationTracking {
             _ = model.snapshots
@@ -105,7 +118,11 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
                 guard let self, self.viewModel === model,
                       self.context?.statusNotifier === context.statusNotifier else { return }
                 self.refreshSummary()
-                context.statusNotifier.notify()
+                let next = (self.health, self.statusSummary)
+                if self.lastReportedStatus?.health != next.0 || self.lastReportedStatus?.summary != next.1 {
+                    self.lastReportedStatus = next
+                    context.statusNotifier.notify()
+                }
                 self.armStateObservation(model, context: context)
             }
         }
@@ -119,9 +136,11 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         viewModel = nil
         settingsWindow?.close()
         settingsWindow = nil
-        statusSummary = "已关闭"
-        context?.statusNotifier.notify()
+        let notifier = context?.statusNotifier
         context = nil
+        statusSummary = "已关闭"
+        lastReportedStatus = (.disabled, statusSummary)
+        notifier?.notify()
     }
 
     public func onSystemEvent(_ event: SystemEvent) {
@@ -135,8 +154,10 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         case .wake:
             viewModel.rescanAndReverifyActiveTunnels(reason: "系统唤醒")
             viewModel.tunnel.resumeAfterWake()
-        case .networkPathChanged(_), .sleep:
-            break
+        case .networkPathChanged(let fp):
+            viewModel.handleNetworkPathChanged(fp)
+        case .sleep:
+            viewModel.handleSystemSleep()
         }
     }
 
@@ -205,23 +226,36 @@ private struct ProxyBridgeOverviewRow: View {
     @Environment(AppViewModel.self) private var viewModel
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Circle().fill(module.health.color).frame(width: 8, height: 8)
-                    Text(serverName).font(.caption.weight(.semibold)).lineLimit(1)
-                    Text(modeBadge).font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.14)).clipShape(Capsule())
+                HStack(spacing: 6) {
+                    Text(serverName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(modeBadge)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.accentColor.opacity(0.14))
+                        .clipShape(Capsule())
                 }
-                Text(phaseText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(phaseText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button(isConnected ? "断开" : "连接") {
-                if isConnected { viewModel.disconnect() }
-                else { viewModel.connect() }
+            if isConnected {
+                Button("断开") { viewModel.disconnect() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            } else {
+                Button("连接") { viewModel.connect() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
             Button {
                 viewModel.writeToPasteboard(copyCommand)
             } label: {

@@ -25,7 +25,7 @@ final class TrafficTotalsStore {
         let download: UInt64
     }
 
-    static let flushInterval: TimeInterval = 10
+    static let flushInterval: TimeInterval = 30
     static let fileName = "traffic-stats.json"
 
     private var totals: [UUID: ProfileTotals] = [:]

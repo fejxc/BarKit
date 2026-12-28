@@ -128,14 +128,17 @@ struct FrpLogView: View {
                 }
             }
         }
-        .frame(width: 372, height: 420)
+        .frame(maxWidth: .infinity, minHeight: 420, maxHeight: 420)
         .background(Color(NSColor.textBackgroundColor))
         .task(id: logURL) {
             lastFileStamp = nil
-            await loadIfChanged()
+            var idleRounds = 0
+            _ = await loadIfChanged()
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                await loadIfChanged()
+                let interval: Double = idleRounds >= 3 ? 4.0 : 2.0
+                try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval * 0.25), clock: .continuous)
+                let changed = await loadIfChanged()
+                idleRounds = changed ? 0 : min(idleRounds + 1, 3)
             }
         }
     }
@@ -150,24 +153,25 @@ struct FrpLogView: View {
         return .primary
     }
 
-    private func loadIfChanged() async {
+    private func loadIfChanged() async -> Bool {
         guard let url = logURL else {
             if !lines.isEmpty { lines = [] }
             lastFileStamp = nil
-            return
+            return false
         }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = attrs?[.size] as? UInt64 ?? 0
         let modified = attrs?[.modificationDate] as? Date
         let stamp = FileStamp(path: url.path, size: size, modified: modified)
-        guard stamp != lastFileStamp else { return }
+        guard stamp != lastFileStamp else { return false }
         lastFileStamp = stamp
 
         let loaded = await Task.detached(priority: .utility) {
             Self.readTail(url: url, fileSize: size)
         }.value
-        guard !Task.isCancelled, lines != loaded else { return }
+        guard !Task.isCancelled, lines != loaded else { return false }
         lines = loaded
+        return true
     }
 
     nonisolated private static func readTail(url: URL, fileSize size: UInt64) -> [String] {

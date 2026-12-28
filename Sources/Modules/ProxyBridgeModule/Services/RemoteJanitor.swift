@@ -164,20 +164,8 @@ final class SSHRemoteJanitor: RemoteJanitorProviding {
         }
         return await withTaskCancellationHandler {
             defer { credential?.destroy() }
-            let deadline = Date().addingTimeInterval(timeout)
-            while handle.isRunning && Date() < deadline {
-                if Task.isCancelled {
-                    handle.terminate()
-                    return nil
-                }
-                do {
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                } catch {
-                    handle.terminate()
-                    return nil
-                }
-            }
-            if handle.isRunning {
+            let exited = await handle.waitForExit(timeout: timeout)
+            if Task.isCancelled || !exited || handle.isRunning {
                 handle.terminate()
                 return nil
             }

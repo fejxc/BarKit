@@ -47,7 +47,7 @@ struct FrpBarModuleTests {
             (.stopped, .idle),
             (.unknown, .idle),
             (.runningWithError, .warning),
-            (.runningNoAdmin, .warning),
+            (.runningNoAdmin, .running),
             (.configError, .error),
             (.serverUnreachable, .error),
             (.adminAuthFailed, .error),

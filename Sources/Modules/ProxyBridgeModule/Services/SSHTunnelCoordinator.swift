@@ -65,6 +65,10 @@ final class SSHTunnelCoordinator: TunnelService {
         var pendingHealthCheck = false
         /// 连续业务探测硬失败数；连接重建、验证成功后复位，unknown 不计数。
         var consecutiveRemoteFailures = 0
+        /// 事件驱动等待密码输入的挂起点（取代 200ms 轮询）。
+        var passwordContinuation: CheckedContinuation<String?, Never>?
+        /// 事件驱动等待 SSH 启动宽限期的挂起点（取代 100ms 轮询）。
+        var graceContinuation: CheckedContinuation<Bool, Never>?
     }
 
     private var sessions: [UUID: Session] = [:]
@@ -189,6 +193,9 @@ final class SSHTunnelCoordinator: TunnelService {
         // 「记住」不在此刻写钥匙串：认证成功（转发建立）后才落盘，
         // 输错密码 + 勾记住不会把错误密码持久化
         session.rememberPasswordRequested = remember
+        if !password.isEmpty {
+            resumePasswordWait(session, with: password)
+        }
     }
 
     func cancelPasswordPrompt(profileID: UUID) {
@@ -216,7 +223,21 @@ final class SSHTunnelCoordinator: TunnelService {
     /// 并按需终止本 App 拥有的 ssh 进程。全部终态路径（用户断开、App 退出、进程退出、
     /// Relay 失败、认证被拒、启动失败、密码放弃）都必须经过这里——释放序列此前在
     /// 多处手工复制且覆盖面不一，HTTP 入口监听器曾因此在数条终态路径上泄漏。
+    private func resumePasswordWait(_ session: Session, with value: String?) {
+        let cont = session.passwordContinuation
+        session.passwordContinuation = nil
+        cont?.resume(returning: value)
+    }
+
+    private func resumeGraceWait(_ session: Session, survived: Bool) {
+        let cont = session.graceContinuation
+        session.graceContinuation = nil
+        cont?.resume(returning: survived)
+    }
+
     private func teardownSessionResources(_ session: Session, terminateProcess: Bool) {
+        resumePasswordWait(session, with: nil)
+        resumeGraceWait(session, survived: false)
         session.relay?.stop()
         session.httpEntry?.stop()
         session.httpEntry = nil
@@ -506,16 +527,37 @@ final class SSHTunnelCoordinator: TunnelService {
             onEvent?(.snapshot(prompting))
             onEvent?(.passwordPromptRequested(profileID: id))
 
-            // 轮询等待 UI 输入（90 秒超时，绝不无限挂起）
-            let waitDeadline = Date().addingTimeInterval(90)
-            while (session.password == nil || session.password!.isEmpty) && Date() < waitDeadline {
-                if session.userStopped || Task.isCancelled { return nil }
-                try? await Task.sleep(nanoseconds: 200_000_000)
+            // 事件驱动等待 UI 输入（90 秒超时，零轮询唤醒）
+            let entered: String?
+            if let existing = session.password, !existing.isEmpty {
+                entered = existing
+            } else {
+                let timeoutTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(90), clock: .continuous) }
+                    catch { return }
+                    self?.resumePasswordWait(session, with: nil)
+                }
+                entered = await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                        if let existing = session.password, !existing.isEmpty {
+                            continuation.resume(returning: existing)
+                        } else if session.userStopped || Task.isCancelled {
+                            continuation.resume(returning: nil)
+                        } else {
+                            session.passwordContinuation = continuation
+                        }
+                    }
+                } onCancel: {
+                    Task { @MainActor [weak self] in
+                        self?.resumePasswordWait(session, with: nil)
+                    }
+                }
+                timeoutTask.cancel()
             }
             // 断开/取消优先于超时判定：断开路径已发 idle 终态并清理监听器，
             // 这里若再发「超时」错误快照，会把已断开（或重连中）的状态翻回失败
             guard !session.userStopped, !Task.isCancelled else { return nil }
-            guard let entered = session.password, !entered.isEmpty else {
+            guard let entered, !entered.isEmpty else {
                 session.password = nil
                 // Relay 已在前一阶段启动：超时放弃必须一并释放（其余资源此刻
                 // 尚未创建，统一走清理路径保证未来新增资源不在此处泄漏）
@@ -649,18 +691,32 @@ final class SSHTunnelCoordinator: TunnelService {
             return false
         }
 
-        // 宽限期：认证与转发在此窗口内完成；进程退出 → 分类
-        //（转发失败/认证/网络；错密码经 NumberOfPasswordPrompts=1 快速失败）
-        var waited = 0.0
-        while waited < graceSeconds {
-            if session.userStopped || Task.isCancelled { return false }
-            if handle.exitCode != nil {
-                return false // 退出路径由 handleProcessExit 处理并发出终态
+        // 宽限期：认证与转发在此窗口内完成；事件驱动单次睡眠，进程提前退出由 handleProcessExit 立即唤醒。
+        let survived: Bool
+        if graceSeconds <= 0 {
+            survived = !session.userStopped && !Task.isCancelled && handle.exitCode == nil
+        } else {
+            let graceTimer = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(self?.graceSeconds ?? 0), clock: .continuous) }
+                catch { return }
+                self?.resumeGraceWait(session, survived: true)
             }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            waited += 0.1
+            survived = await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    if session.userStopped || Task.isCancelled || handle.exitCode != nil {
+                        continuation.resume(returning: false)
+                    } else {
+                        session.graceContinuation = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeGraceWait(session, survived: false)
+                }
+            }
+            graceTimer.cancel()
         }
-        guard !session.userStopped, !Task.isCancelled, handle.isRunning else { return false }
+        guard survived, !session.userStopped, !Task.isCancelled, handle.isRunning else { return false }
         // 认证已通过（ExitOnForwardFailure 下进程存活即转发已建立 ⇒ 认证完成）：
         // 「记住」此刻才写钥匙串——错密码路径（进程退出）永远走不到这里
         if session.rememberPasswordRequested, let password = session.password {
@@ -914,6 +970,7 @@ final class SSHTunnelCoordinator: TunnelService {
 
     private func handleProcessExit(profileID: UUID, exitCode: Int32) {
         guard let session = sessions[profileID] else { return }
+        resumeGraceWait(session, survived: false)
         guard !session.userStopped else { return } // 用户断开后的退出：静默（U13）
         // 只处理「已建立/建立中」的进程退出
         guard session.phase == .connecting || session.phase == .connected || session.phase == .degraded else { return }

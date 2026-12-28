@@ -1,3 +1,4 @@
+import AppKit
 import CoreKit
 import Foundation
 import ModuleAPI
@@ -71,7 +72,7 @@ enum NetSwitchEvaluation {
 public final class NetSwitchToolModule: ToolModule, ObservableObject {
     public let id = NetSwitchConfig.moduleID
     public let displayName = "NetSwitch"
-    public let symbolName = "network"
+    public let symbolName = "wifi"
 
     @Published public private(set) var health: ModuleHealth = .idle
     @Published public private(set) var statusSummary: String = "尚未检测"
@@ -99,7 +100,6 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         self.store = resolvedStore
         self.config = NetSwitchConfig.load(store: resolvedStore)
         self.debouncer.cooldownSeconds = config.cooldownSeconds
-        self.currentLocation = self.manager.getCurrentLocation()
     }
 
     public func start(context: CoreContext) {
@@ -109,16 +109,14 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
             config = NetSwitchConfig.load(store: store)
         }
         debouncer.cooldownSeconds = config.cooldownSeconds
-        currentLocation = manager.getCurrentLocation()
-        availableLocations = manager.listLocations()
-        refreshSnapshot()
         lastCommandFailed = false
         health = .idle
         updateSummary()
-        context.logStore.append("NetSwitch 已启动（当前位置：\(currentLocation)）", level: .info, moduleID: id)
+        context.logStore.append("NetSwitch 已启动", level: .info, moduleID: id)
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
             MainActor.assumeIsolated { self?.onSystemEvent(event) }
         }
+        refreshSnapshotAsync()
         scheduleEvaluation(delay: 1.0, reason: "启动检测")
     }
 
@@ -127,11 +125,12 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         pendingWorkItem = nil
         if let token = eventToken { context?.eventBus.unsubscribe(token) }
         eventToken = nil
+        let notifier = context?.statusNotifier
         context = nil
         isChecking = false
         health = .disabled
         statusSummary = "已关闭"
-        context?.statusNotifier.notify()
+        notifier?.notify()
     }
 
     public func onSystemEvent(_ event: SystemEvent) {
@@ -164,16 +163,24 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         guard cooldownOK, !isChecking else { return }
 
         let item = DispatchWorkItem { [weak self] in
-            let outcome = NetSwitchEvaluation.run(manager: manager, config: cfg, force: force)
             DispatchQueue.main.async {
-                self?.applyEvaluation(outcome, reason: reason)
+                guard let self, self.context != nil, !self.isChecking else { return }
+                self.isChecking = true
+                self.health = NetSwitchHealthMapper.health(isChecking: true, lastCommandFailed: self.lastCommandFailed)
+                self.updateSummary()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = NetSwitchEvaluation.run(manager: manager, config: cfg, force: force)
+                    DispatchQueue.main.async {
+                        self.applyEvaluation(outcome, reason: reason)
+                    }
+                }
             }
         }
         pendingWorkItem = item
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    /// 同步执行一轮评估；主线程调用（手动检测与测试），阻塞时长约 1-3 秒。
+    /// 同步执行一轮评估；供单元测试直接验证结果。UI 按钮应走 `checkNow()` 异步触发。
     func evaluateAndSwitch(reason: String, force: Bool = false) {
         guard context != nil else { return }
         guard debouncer.shouldEvaluate(now: Date(), force: force, autoSwitchEnabled: config.autoSwitchEnabled) else { return }
@@ -240,26 +247,46 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
     }
 
     func switchToLocation(_ target: String) {
-        guard manager.listLocations().contains(target) else {
-            log("找不到目标网络位置「\(target)」", level: .warning)
-            return
-        }
+        guard context != nil, !isChecking else { return }
+        let manager = self.manager
+        let wifiInterface = config.wifiInterface
+        let wifiServiceName = config.wifiServiceName
         isChecking = true
         health = .checking
-        let ok = manager.switchLocation(to: target)
-        isChecking = false
-        lastCommandFailed = !ok
-        if ok {
-            debouncer.recordSwitch()
-            currentLocation = target
-            refreshSnapshot()
-            log("已手动切换到「\(target)」", level: .success)
-            context?.eventBus.publish(.locationChanged(target))
-        } else {
-            log("networksetup 切换「\(target)」失败", level: .error)
-        }
-        health = NetSwitchHealthMapper.health(isChecking: false, lastCommandFailed: lastCommandFailed)
         updateSummary()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let locations = manager.listLocations()
+            guard locations.contains(target) else {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isChecking = false
+                    self.log("找不到目标网络位置「\(target)」", level: .warning)
+                    self.health = NetSwitchHealthMapper.health(isChecking: false, lastCommandFailed: self.lastCommandFailed)
+                    self.updateSummary()
+                }
+                return
+            }
+            let ok = manager.switchLocation(to: target)
+            let snap = ok ? manager.getInterfaceSnapshot(interface: wifiInterface, serviceName: wifiServiceName) : nil
+            DispatchQueue.main.async {
+                guard let self, self.context != nil else { return }
+                self.isChecking = false
+                self.lastCommandFailed = !ok
+                self.availableLocations = locations
+                if ok {
+                    self.debouncer.recordSwitch()
+                    self.currentLocation = target
+                    if let snap { self.snapshot = snap }
+                    self.log("已手动切换到「\(target)」", level: .success)
+                    self.context?.eventBus.publish(.locationChanged(target))
+                } else {
+                    self.log("networksetup 切换「\(target)」失败", level: .error)
+                }
+                self.health = NetSwitchHealthMapper.health(isChecking: false, lastCommandFailed: self.lastCommandFailed)
+                self.updateSummary()
+            }
+        }
     }
 
     func setAutoSwitchEnabled(_ enabled: Bool) {
@@ -271,7 +298,7 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
     }
 
     func checkNow() {
-        scheduleEvaluation(delay: 0, reason: "手动检测", force: true)
+        scheduleEvaluation(delay: 0.01, reason: "手动检测", force: true)
     }
 
     func saveConfig(_ newConfig: NetSwitchConfig) -> (Bool, String) {
@@ -282,26 +309,61 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
             config = normalized
             config.save(to: store)
             debouncer.cooldownSeconds = config.cooldownSeconds
-            refreshSnapshot()
+            refreshSnapshotAsync()
             log("配置已更新（旁路由：\(config.sideRouterIP) / \(config.sideRouterMAC)）", level: .success)
         }
         return result
     }
 
-    private func refreshSnapshot() {
-        snapshot = manager.getInterfaceSnapshot(interface: config.wifiInterface, serviceName: config.wifiServiceName)
-        availableLocations = manager.listLocations()
+    /// 异步执行 networksetup 配置应用，避免保存时连续 fork 子进程阻塞主线程。
+    func saveConfigAsync(_ newConfig: NetSwitchConfig) async -> (Bool, String) {
+        var normalized = newConfig
+        normalized.sideRouterMAC = manager.normalizeMAC(normalized.sideRouterMAC)
+        let mgr = self.manager
+        let result = await Task.detached(priority: .userInitiated) {
+            mgr.applyHomeManualConfig(normalized)
+        }.value
+        if result.success {
+            config = normalized
+            config.save(to: store)
+            debouncer.cooldownSeconds = config.cooldownSeconds
+            refreshSnapshotAsync()
+            log("配置已更新（旁路由：\(config.sideRouterIP) / \(config.sideRouterMAC)）", level: .success)
+        }
+        return result
+    }
+
+    private func refreshSnapshotAsync() {
+        let manager = self.manager
+        let wifiInterface = config.wifiInterface
+        let wifiServiceName = config.wifiServiceName
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let current = manager.getCurrentLocation()
+            let locations = manager.listLocations()
+            let snap = manager.getInterfaceSnapshot(interface: wifiInterface, serviceName: wifiServiceName)
+            DispatchQueue.main.async {
+                guard let self, self.context != nil else { return }
+                self.currentLocation = current
+                self.availableLocations = locations
+                self.snapshot = snap
+                self.updateSummary()
+            }
+        }
     }
 
     private func updateSummary() {
-        context?.statusNotifier.notify()
+        let nextSummary: String
         if isChecking {
-            statusSummary = "检测中 · \(currentLocation)"
+            nextSummary = "检测中 · \(currentLocation)"
         } else if lastCommandFailed {
-            statusSummary = "networksetup 失败 · \(currentLocation)"
+            nextSummary = "networksetup 失败 · \(currentLocation)"
         } else {
-            statusSummary = "\(currentLocation) · \(probeSummary)"
+            nextSummary = "\(currentLocation) · \(probeSummary)"
         }
+        if statusSummary != nextSummary {
+            statusSummary = nextSummary
+        }
+        context?.statusNotifier.notify()
     }
 
     private func log(_ message: String, level: LogLevel) {
@@ -323,7 +385,10 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
             config: config,
             manager: manager,
             logStore: context?.logStore ?? LogStore(directoryURL: nil, persistToDisk: false),
-            onSave: { [weak self] in self?.saveConfig($0) ?? (false, "模块已关闭") },
+            onSave: { [weak self] cfg in
+                guard let self else { return (false, "模块已关闭") }
+                return await self.saveConfigAsync(cfg)
+            },
             onRunCheckNow: { [weak self] in self?.checkNow() }
         ))
     }
@@ -335,41 +400,50 @@ private struct NetSwitchOverviewRow: View {
     @ObservedObject var module: NetSwitchToolModule
 
     var body: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(module.currentLocation)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15))
-                        .clipShape(Capsule())
-                    Text(module.probeSummary)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(module.currentLocation)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.13))
+                    .clipShape(Capsule())
+                Text(module.probeSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
             }
-            Spacer(minLength: 4)
-            Button("切换位置") { module.toggleLocation() }
+
+            HStack(spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { module.config.autoSwitchEnabled },
+                    set: { module.setAutoSwitchEnabled($0) }
+                )) {
+                    Text("自动切换")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+                Spacer(minLength: 4)
+
+                Button("切换位置") { module.toggleLocation() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                Button {
+                    module.checkNow()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            Toggle(isOn: Binding(
-                get: { module.config.autoSwitchEnabled },
-                set: { module.setAutoSwitchEnabled($0) }
-            )) {
-                Text("自动切换").font(.caption2)
+                .help("立即检测")
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            Button {
-                module.checkNow()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("立即检测")
         }
     }
 }
@@ -378,54 +452,174 @@ private struct NetSwitchOverviewRow: View {
 
 private struct NetSwitchPanelView: View {
     @ObservedObject var module: NetSwitchToolModule
+    @State private var copiedLogs = false
+
+    private var locations: [String] {
+        module.availableLocations.isEmpty
+            ? [module.config.homeLocation, module.config.autoLocation]
+            : module.availableLocations
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("NetSwitch · 网络位置与接口详情").font(.headline)
-                VStack(alignment: .leading, spacing: 6) {
-                    LabeledContent("当前网络位置", value: module.currentLocation)
-                    LabeledContent("旁路由", value: "\(module.config.sideRouterIP) · \(module.probeSummary)")
-                    Divider()
-                    LabeledContent("网卡", value: "\(module.config.wifiInterface) (\(module.config.wifiServiceName))")
-                    LabeledContent("IP 地址", value: module.snapshot.isManual ? "\(module.snapshot.ipAddress)（手动）" : "\(module.snapshot.ipAddress)（DHCP）")
-                    LabeledContent("网关", value: module.snapshot.router)
-                    LabeledContent("DNS", value: module.snapshot.dns)
-                }
-                .font(.caption)
-
-                HStack(spacing: 6) {
-                    ForEach(module.availableLocations.isEmpty ? [module.config.homeLocation, module.config.autoLocation] : module.availableLocations, id: \.self) { loc in
-                        Button(loc) { module.switchToLocation(loc) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(loc == module.currentLocation)
-                    }
-                    Spacer()
-                    Button("立即检测") { module.checkNow() }
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(module.currentLocation)
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(module.config.autoSwitchEnabled ? "自动切换开" : "自动切换关")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(module.config.autoSwitchEnabled ? Color.accentColor : Color.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((module.config.autoSwitchEnabled ? Color.accentColor : Color.secondary).opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            Text("旁路由 \(module.config.sideRouterIP) · \(module.probeSummary)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 4)
+                        Toggle("", isOn: Binding(
+                            get: { module.config.autoSwitchEnabled },
+                            set: { module.setAutoSwitchEnabled($0) }
+                        ))
+                        .toggleStyle(.switch)
                         .controlSize(.small)
-                }
+                        .labelsHidden()
+                        .help("自动切换网络位置")
+                    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("最近日志").font(.subheadline.weight(.semibold))
-                    let logs = (module.contextLogText())
-                    Text(logs.isEmpty ? "暂无日志" : logs)
-                        .font(.system(size: 10, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(Color(NSColor.textBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    HStack(spacing: 6) {
+                        ForEach(locations, id: \.self) { loc in
+                            let isCurrent = loc == module.currentLocation
+                            Button {
+                                module.switchToLocation(loc)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                    }
+                                    Text(loc)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isCurrent ? Color.accentColor : Color.secondary.opacity(0.28))
+                            .foregroundStyle(isCurrent ? Color.white : Color.primary)
+                            .controlSize(.small)
+                            .disabled(isCurrent)
+                        }
+                        Button {
+                            module.checkNow()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("立即检测")
+                    }
                 }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
+                )
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("接口详情")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    infoRow("网卡", value: "\(module.config.wifiInterface) (\(module.config.wifiServiceName))")
+                    infoRow("IP 地址", value: module.snapshot.isManual ? "\(module.snapshot.ipAddress) · 手动" : "\(module.snapshot.ipAddress) · DHCP")
+                    infoRow("网关", value: module.snapshot.router)
+                    infoRow("DNS", value: module.snapshot.dns)
+                }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    let logs = module.contextLogText()
+                    HStack {
+                        Text("最近日志")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if !logs.isEmpty {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(logs, forType: .string)
+                                copiedLogs = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                    copiedLogs = false
+                                }
+                            } label: {
+                                Label(copiedLogs ? "已复制" : "复制", systemImage: copiedLogs ? "checkmark" : "doc.on.doc")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(copiedLogs ? Color.green : Color.secondary)
+                        }
+                    }
+
+                    ScrollView {
+                        Text(logs.isEmpty ? "暂无日志" : logs)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(logs.isEmpty ? .tertiary : .secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                    .frame(maxHeight: 140)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
+                )
             }
             .padding(12)
         }
-        .frame(width: 380)
+        .frame(maxWidth: .infinity)
+        .frame(maxHeight: 460)
+    }
+
+    private func infoRow(_ label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value.isEmpty ? "—" : value)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
     }
 }
 
 private extension NetSwitchToolModule {
     func contextLogText() -> String {
-        context?.logStore.exportText(moduleID: id) ?? ""
+        context?.logStore.exportText(moduleID: id, redacted: false, limit: 80) ?? ""
     }
 }

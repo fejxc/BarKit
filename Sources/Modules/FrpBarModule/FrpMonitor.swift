@@ -113,6 +113,7 @@ final class FrpMonitor: ObservableObject {
     private var startedAt: Date?
     private var lastLogStamp: LogFileStamp?
     private var lastRefreshDate: Date?
+    private var powerStateObserver: NSObjectProtocol?
 
     private struct LogFileStamp: Equatable {
         let path: String
@@ -121,8 +122,9 @@ final class FrpMonitor: ObservableObject {
     }
 
     private static let visiblePollInterval: TimeInterval = 2.0
-    private static let backgroundHealthyInterval: TimeInterval = 15.0
-    private static let backgroundIdleInterval: TimeInterval = 12.0
+    private static let backgroundHealthyInterval: TimeInterval = 30.0
+    private static let backgroundStoppedInterval: TimeInterval = 60.0
+    private static let backgroundDegradedInterval: TimeInterval = 15.0
 
     init(storedConfig: FrpBarStoredConfig? = nil, configStore: ModuleConfigStore? = nil) {
         let resolvedStore = configStore ?? ModuleConfigStore(moduleID: FrpBarStoredConfig.moduleID)
@@ -135,6 +137,16 @@ final class FrpMonitor: ObservableObject {
             ? (FrpConfig.defaultConfigPath() ?? "")
             : resolved.configPath
         self.processes.frpcBinaryOverride = resolved.frpcBinaryPath.isEmpty ? nil : resolved.frpcBinaryPath
+        self.processes.onManagedExit = { [weak self] in
+            Task { @MainActor [weak self] in await self?.refresh() }
+        }
+        self.powerStateObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reschedulePolling() }
+        }
     }
 
     private func persistConfig() {
@@ -145,6 +157,13 @@ final class FrpMonitor: ObservableObject {
     /// 启动时立即反映配置缺失，避免异步首次刷新前短暂显示 .unknown。
     func applyInitialState() {
         if config == nil { state = .configError }
+    }
+
+    /// 由 FrpBarModule.onSystemEvent(.sleep) 调用，休眠期暂停轮询定时器。
+    func handleSystemSleep() {
+        guard !isSystemSleeping else { return }
+        isSystemSleeping = true
+        reschedulePolling()
     }
 
     /// 由 FrpBarModule.onSystemEvent(.wake / .networkRestored) 调用。
@@ -179,11 +198,23 @@ final class FrpMonitor: ObservableObject {
     }
 
     private func desiredPollInterval() -> TimeInterval? {
-        guard !isSystemSleeping, config != nil else { return nil }
+        guard !isSystemSleeping, let config else { return nil }
         if isPanelVisible || state == .starting {
             return Self.visiblePollInterval
         }
-        return state == .runningOK ? Self.backgroundHealthyInterval : Self.backgroundIdleInterval
+        // 后台托管运行且无管理接口时，进程退出由 onManagedExit 事件驱动，彻底停表（0 后台唤醒）。
+        if state == .runningNoAdmin, config.adminAPI == nil, processes.isManagedRunning {
+            return nil
+        }
+        let multiplier: Double = ProcessInfo.processInfo.isLowPowerModeEnabled ? 2.0 : 1.0
+        switch state {
+        case .runningOK, .runningNoAdmin:
+            return Self.backgroundHealthyInterval * multiplier
+        case .stopped, .configError:
+            return Self.backgroundStoppedInterval * multiplier
+        case .runningWithError, .serverUnreachable, .adminAuthFailed, .unknown, .starting:
+            return Self.backgroundDegradedInterval * multiplier
+        }
     }
 
     private func reschedulePolling() {
@@ -200,7 +231,7 @@ final class FrpMonitor: ObservableObject {
             Task { @MainActor [weak self] in await self?.refresh() }
         }
         // Allow macOS to coalesce wakeups and keep CPU packages in deeper idle states.
-        newTimer.tolerance = target * 0.25
+        newTimer.tolerance = target * (isPanelVisible ? 0.25 : 0.35)
         RunLoop.main.add(newTimer, forMode: isPanelVisible ? .common : .default)
         timer = newTimer
     }
@@ -216,6 +247,10 @@ final class FrpMonitor: ObservableObject {
 
     /// 彻底停止托管的 frpc 子进程与定时任务（供模块 stop() 与退出时调用）。
     func handleAppQuit(forceStop: Bool = true) {
+        if let observer = powerStateObserver {
+            NotificationCenter.default.removeObserver(observer)
+            powerStateObserver = nil
+        }
         timer?.invalidate()
         timer = nil
         timerInterval = nil
@@ -290,6 +325,14 @@ final class FrpMonitor: ObservableObject {
         let managedNow = processes.isManagedRunning
         if isManaged != managedNow { isManaged = managedNow }
         var runningNow = processes.managedPID.map { RunningFrpc(pid: $0, command: "frpc -c \(config.path)") }
+
+        // 后台稳态快速路径：托管进程存活、未配置管理接口且面板不可见时，无需重复构造展示数组。
+        if !isPanelVisible, managedNow, config.adminAPI == nil, state == .runningNoAdmin, running == runningNow {
+            lastRefreshDate = Date()
+            reschedulePolling()
+            return
+        }
+
         var statuses: [ProxyStatus]?
         var adminFailure: AdminAPIError?
 
@@ -317,7 +360,7 @@ final class FrpMonitor: ObservableObject {
         if isPanelVisible {
             lastUpdate = now
             if managedNow {
-                refreshLastLogLineIfChanged(for: config)
+                await refreshLastLogLineIfChanged(for: config)
             } else if lastLogLine != nil {
                 lastLogLine = nil
                 lastLogStamp = nil
@@ -359,15 +402,20 @@ final class FrpMonitor: ObservableObject {
         reschedulePolling()
     }
 
-    private func refreshLastLogLineIfChanged(for config: FrpConfig) {
+    private func refreshLastLogLineIfChanged(for config: FrpConfig) async {
         let url = FrpProcessManager.logFileURL(for: config)
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = attrs?[.size] as? UInt64 ?? 0
-        let modified = attrs?[.modificationDate] as? Date
-        let stamp = LogFileStamp(path: url.path, size: size, modified: modified)
-        guard stamp != lastLogStamp else { return }
+        let previousStamp = lastLogStamp
+        let result = await Task.detached(priority: .utility) { () -> (LogFileStamp, String?)? in
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = attrs?[.size] as? UInt64 ?? 0
+            let modified = attrs?[.modificationDate] as? Date
+            let stamp = LogFileStamp(path: url.path, size: size, modified: modified)
+            guard stamp != previousStamp else { return nil }
+            let line = size > 0 ? Self.readLastLogLine(from: url, fileSize: size) : nil
+            return (stamp, line)
+        }.value
+        guard let (stamp, line) = result else { return }
         lastLogStamp = stamp
-        let line = size > 0 ? Self.readLastLogLine(from: url, fileSize: size) : nil
         if lastLogLine != line {
             lastLogLine = line
         }

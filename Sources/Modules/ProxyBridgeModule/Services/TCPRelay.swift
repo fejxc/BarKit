@@ -152,7 +152,13 @@ final class TCPRelay: TCPRelaying, @unchecked Sendable {
 
     private func scheduleStatistics() {
         let interval = statistics.interval
-        timer?.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(50))
+        let leeway: DispatchTimeInterval = interval >= 5 ? .milliseconds(500) : .milliseconds(50)
+        timer?.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+    }
+
+    /// 空闲且曲线已归零、无活跃连接时暂停定时器，避免无意义的后台 CPU 唤醒与主线程重绘。
+    private func pauseStatisticsTimer() {
+        timer?.schedule(deadline: .distantFuture)
     }
 
     /// 新连接、断开或空闲长连接恢复传输时，只在首次事件重排定时器。
@@ -164,7 +170,11 @@ final class TCPRelay: TCPRelaying, @unchecked Sendable {
         guard !stopped else { return }
         let previous = statistics.interval
         statistics.tick(connections: pairs.count)
-        if previous != statistics.interval { scheduleStatistics() }
+        if statistics.isQuiescent(connections: pairs.count) {
+            pauseStatisticsTimer()
+        } else if previous != statistics.interval {
+            scheduleStatistics()
+        }
         onStatistics?(statistics.value)
     }
 
@@ -218,6 +228,12 @@ final class TCPRelay: TCPRelaying, @unchecked Sendable {
             lastUpload = value.uploadBytes
             lastDownload = value.downloadBytes
             lastTick = now
+        }
+
+        /// 连续空闲、无活跃连接且最近窗口速率全部归零，可安全挂起定时器。
+        func isQuiescent(connections: Int) -> Bool {
+            isIdle && connections == 0 && value.uploadRate == 0 && value.downloadRate == 0
+                && value.samples.allSatisfy { $0.upload == 0 && $0.download == 0 }
         }
 
         mutating func stop() {

@@ -23,8 +23,7 @@ struct FrpPanelView: View {
                 FrpConfigEditorView(monitor: monitor, onBack: { page = .settings })
             }
         }
-        .frame(width: 372)
-        .background(Color(NSColor.windowBackgroundColor))
+        .frame(maxWidth: .infinity)
         .animation(.easeOut(duration: 0.14), value: page)
         .onAppear { monitor.setPanelVisible(true) }
         .onDisappear { monitor.setPanelVisible(false) }
@@ -192,23 +191,33 @@ struct FrpPanelView: View {
     }
 
     private var proxyList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                if monitor.proxies.isEmpty {
-                    Text(monitor.config == nil ? "未选择配置文件" : "配置文件中没有定义代理")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 18)
+        Group {
+            if monitor.proxies.count > 4 {
+                ScrollView {
+                    proxyListBody
                 }
-                ForEach(monitor.proxies) { proxy in
-                    ProxyRow(proxy: proxy)
-                }
+                .frame(maxHeight: 300)
+            } else {
+                proxyListBody
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
         }
-        .frame(maxHeight: 320)
+    }
+
+    private var proxyListBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if monitor.proxies.isEmpty {
+                Text(monitor.config == nil ? "未选择配置文件" : "配置文件中没有定义代理")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+            }
+            ForEach(monitor.proxies) { proxy in
+                ProxyRow(proxy: proxy)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var footer: some View {
@@ -216,6 +225,7 @@ struct FrpPanelView: View {
             switch monitor.state {
             case .stopped, .configError:
                 Button("启动") { Task { await monitor.startFrpc() } }
+                    .buttonStyle(.borderedProminent)
                     .disabled(monitor.config == nil || monitor.isBusy)
             case .starting:
                 ProgressView()
@@ -231,28 +241,31 @@ struct FrpPanelView: View {
                         showStopConfirm = true
                     }
                 }
+                .buttonStyle(.bordered)
                 .disabled(monitor.isBusy)
                 Button("重启") { Task { await monitor.restartFrpc() } }
+                    .buttonStyle(.bordered)
                     .disabled(monitor.isBusy || monitor.config == nil)
             }
             Spacer()
-            Button { page = .logs } label: { Image(systemName: "doc.text") }
-                .help("日志")
-                .buttonStyle(.borderless)
-                .disabled(monitor.config == nil)
-            Button { page = .settings } label: { Image(systemName: "gearshape") }
-                .help("设置")
-                .buttonStyle(.borderless)
-            Divider()
-                .frame(height: 14)
-                .padding(.horizontal, 2)
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
-                .help("退出 frpBar")
-                .buttonStyle(.borderless)
+            Button { page = .logs } label: {
+                Label("日志", systemImage: "doc.text")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .disabled(monitor.config == nil)
+            Button { page = .settings } label: {
+                Label("配置", systemImage: "slider.horizontal.3")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
         }
         .controlSize(.small)
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
+        .background(.bar)
     }
 }
 

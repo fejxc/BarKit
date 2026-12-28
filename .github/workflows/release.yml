@@ -1,0 +1,121 @@
+name: Release BarKit
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '语义化版本号（不含 v 前缀，例如 1.1.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Universal DMG & Publish Release
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "版本号必须符合 x.y.z 格式：$VERSION" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Run unit tests
+        run: swift test --disable-sandbox
+
+      - name: Build & verify Universal DMG
+        env:
+          BAR_KIT_BUILD_NUMBER: ${{ github.run_number }}
+        run: bash scripts/build_dmg.sh "${{ steps.meta.outputs.version }}"
+
+      - name: Upload DMG & SHA-256 to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: BarKit ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            build/dist/BarKit-${{ steps.meta.outputs.version }}-universal.dmg
+            build/dist/BarKit-${{ steps.meta.outputs.version }}-universal.dmg.sha256
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BarKit-${{ steps.meta.outputs.version }}-universal
+          path: |
+            build/dist/BarKit-${{ steps.meta.outputs.version }}-universal.dmg
+            build/dist/BarKit-${{ steps.meta.outputs.version }}-universal.dmg.sha256
+          retention-days: 14
+
+  sync-homebrew-tap:
+    name: Sync Homebrew Tap (Optional)
+    needs: build-and-release
+    runs-on: macos-14
+    if: ${{ github.event_name == 'push' }}
+
+    steps:
+      - name: Check tap token availability
+        id: token_check
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$TAP_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 HOMEBREW_TAP_TOKEN Secret，跳过自动同步 Homebrew Tap（可在本地运行 bash scripts/sync_tap.sh ${GITHUB_REF_NAME}）。"
+          fi
+
+      - name: Download release artifact
+        if: steps.token_check.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: BarKit-*-universal
+          merge-multiple: true
+          path: dist
+
+      - name: Checkout fejxc/homebrew-tap
+        if: steps.token_check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: fejxc/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Bump Cask & push
+        if: steps.token_check.outputs.enabled == 'true'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHA_FILE="dist/BarKit-${VERSION}-universal.dmg.sha256"
+          ./homebrew-tap/bump.sh "${VERSION}" "${SHA_FILE}"
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/barkit.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "barkit ${VERSION}"
+            git push origin main
+          fi

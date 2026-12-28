@@ -172,7 +172,7 @@ final class ManagedTunnelService: TunnelService {
             policies[id, default: .init()].localDue = now.addingTimeInterval(localInterval)
             policies[id, default: .init()].remoteDue = now.addingTimeInterval(remoteInterval)
         }
-        startMonitor()
+        rescheduleMonitor()
     }
 
     func updateReconnectPreference(profileID: UUID, enabled: Bool, rememberPassword: Bool) {
@@ -215,6 +215,7 @@ final class ManagedTunnelService: TunnelService {
         policies[profileID, default: .init()].localDue = Date().addingTimeInterval(localInterval)
         policies[profileID, default: .init()].remoteDue = Date().addingTimeInterval(remoteInterval)
         underlying.runHealthCheck(profileID: profileID)
+        rescheduleMonitor()
     }
 
     func runLocalHealthCheck(profileID: UUID) {
@@ -408,6 +409,7 @@ final class ManagedTunnelService: TunnelService {
             if policies[id]?.remoteDue == nil { policies[id, default: .init()].remoteDue = Date().addingTimeInterval(remoteInterval) }
             policies[id]?.conflictSince = nil // 连接成功：端口冲突跟踪复位
             if snapshot.phase == .connected { policies[id]?.budgetExhaustedAnnounced = false }
+            rescheduleMonitor()
         }
         // 端口冲突（远端旧 sshd 未释放 / 本地 Relay 端口被占，通常 1–3 分钟内可自愈）：
         // 窗口内自动重试，窗口过后仍冲突 → 视为真实占用/禁转发，保持终态指引（不再无限重试）。
@@ -614,14 +616,67 @@ final class ManagedTunnelService: TunnelService {
 
     private func startMonitor() {
         guard monitor == nil, !sleeping, !desired.isEmpty else { return }
+        guard nextWakeDelay(now: Date()) != nil else { return }
         monitor = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let tick = self?.monitorTickSeconds else { return }
-                do { try await Task.sleep(nanoseconds: UInt64(max(tick, 0.01) * 1_000_000_000)) }
-                catch { return }
-                self?.checkDue()
+                guard let self, let delay = self.nextWakeDelay(now: Date()) else {
+                    self?.monitor = nil
+                    return
+                }
+                // 允许 macOS 在系统节拍上合并唤醒；低电量模式进一步放宽容差。
+                let tolerance: Double
+                if delay >= 1.0 {
+                    let isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                    tolerance = min(delay * (isLowPower ? 0.2 : 0.1), isLowPower ? 5.0 : 2.0)
+                } else {
+                    tolerance = 0
+                }
+                do {
+                    if tolerance > 0 {
+                        try await Task.sleep(for: .seconds(delay), tolerance: .seconds(tolerance), clock: .continuous)
+                    } else {
+                        try await Task.sleep(nanoseconds: UInt64(max(delay, 0.01) * 1_000_000_000))
+                    }
+                } catch {
+                    return
+                }
+                self.checkDue()
             }
         }
+    }
+
+    private func rescheduleMonitor() {
+        monitor?.cancel()
+        monitor = nil
+        startMonitor()
+    }
+
+    /// 计算距下一次健康检查或稳定期退避重置的等待时长；无活跃会话时返回 nil（彻底停表，0 后台唤醒）。
+    private func nextWakeDelay(now: Date) -> Double? {
+        var earliest: Date?
+        func consider(_ candidate: Date) {
+            if let current = earliest {
+                if candidate < current { earliest = candidate }
+            } else {
+                earliest = candidate
+            }
+        }
+        for id in desired.keys {
+            guard let snapshot = snapshots[id], snapshot.sshProcessRunning,
+                  snapshot.phase == .connected || snapshot.phase == .degraded else { continue }
+            if let policy = policies[id] {
+                if let remoteDue = policy.remoteDue { consider(remoteDue) }
+                if let localDue = policy.localDue { consider(localDue) }
+                if policy.attempts > 0, let connectedAt = policy.connectedAt {
+                    let resetDue = connectedAt.addingTimeInterval(60)
+                    if resetDue > now { consider(resetDue) }
+                }
+            }
+        }
+        guard let earliest else { return nil }
+        let rawDelay = earliest.timeIntervalSince(now)
+        let floor = min(max(monitorTickSeconds, 0.01), 0.05)
+        return max(floor, rawDelay)
     }
 
     private func checkDue() {

@@ -82,21 +82,13 @@ final class SSHRemoteProbe: RemoteProbeExecuting {
         }
         return await withTaskCancellationHandler {
             defer { credential?.destroy() }
-            // 脚本内部 --max-time 8 + ssh ConnectTimeout 10 → 上限 ~20s，轮询等待
-            let deadline = Date().addingTimeInterval(20)
-            while handle.isRunning && Date() < deadline {
-                if Task.isCancelled {
-                    handle.terminate()
-                    return .unknown(reason: "远端探测已取消")
-                }
-                do {
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                } catch {
-                    handle.terminate()
-                    return .unknown(reason: "远端探测已取消")
-                }
+            // 脚本内部 --max-time 8 + ssh ConnectTimeout 10 → 上限 ~20s，事件驱动等待退出
+            let exited = await handle.waitForExit(timeout: 20)
+            if Task.isCancelled {
+                handle.terminate()
+                return .unknown(reason: "远端探测已取消")
             }
-            if handle.isRunning {
+            guard exited, !handle.isRunning else {
                 handle.terminate()
                 return .unknown(reason: "远端探测超时")
             }

@@ -272,7 +272,12 @@ final class AppViewModel {
 
     /// 生产装配：本地代理检测与 SSH 隧道均为真实实现
     /// （SCDynamicStore + curl 实测；/usr/bin/ssh 参数数组直启）。
-    static func live() -> AppViewModel {
+    static func live(
+        logStore: LogStore? = nil,
+        eventBus: SystemEventBus? = nil,
+        subscribeToSystemEvents: Bool = true,
+        enableUpdates: Bool = true
+    ) -> AppViewModel {
         let sshFactory = FoundationSSHProcessFactory()
         return AppViewModel(
             profileStore: ProfileRepository(),
@@ -292,16 +297,16 @@ final class AppViewModel {
                 egressProber: CurlEgressIPProbe(),
                 directEgressProber: CurlEgressIPProbe()
             ),
-            logStore: LogStore.live(),
+            logStore: logStore ?? LogStore.live(),
             secrets: KeychainPasswordStore(),
             upstreamSecrets: KeychainPasswordStore(service: "dev.sunyun.ProxyBridge.upstream-password"),
             trafficTotals: .live(),
-            systemServices: CoreKitSystemServices(),
+            systemServices: CoreKitSystemServices(bus: eventBus, subscribeToBus: subscribeToSystemEvents),
             hostKeyTrust: HostKeyTrustService(),
-            updateChecker: GitHubReleaseUpdateChecker(),
+            updateChecker: enableUpdates ? GitHubReleaseUpdateChecker() : nil,
             powerAssertion: PowerAssertionService(),
             remoteJanitor: SSHRemoteJanitor(factory: sshFactory),
-            updateInstaller: DMGUpdateInstaller()
+            updateInstaller: enableUpdates ? DMGUpdateInstaller() : nil
         )
     }
 
@@ -410,9 +415,8 @@ final class AppViewModel {
         proxyDetector.startObservingSystemChanges()
         proxyDetector.detect()
 
-        // 更新检查：延迟 3 秒启动，不与首连/检测抢资源（只读公开 API，无上行数据）。
-        // 启动时代理/网络可能尚未就绪：失败后 60 秒自动重试一次（之后靠网络恢复事件）。
-        if settings.checkForUpdates {
+        // 更新检查：独立运行时延迟 3 秒启动；嵌入 BarKit 宿主时由宿主 AppUpdateManager 统一负责。
+        if !isEmbeddedInHost && settings.checkForUpdates {
             updates.startAutomaticChecks()
         }
     }
@@ -504,8 +508,15 @@ final class AppViewModel {
         updates.checkAfterNetworkRestored()
     }
 
+    /// 宿主模块收到系统休眠事件时转发：清理密码弹窗并通知隧道准备休眠。
+    func handleSystemSleep() {
+        pendingPasswordProfileId = nil
+        passwordPromptQueue.removeAll()
+        tunnel.prepareForSleep()
+    }
+
     /// 在线路径特征变化（接口/约束/TUN 等）：只复测，不盲目重建 SSH。
-    private func handleNetworkPathChanged(_ path: NetworkPathFingerprint) {
+    func handleNetworkPathChanged(_ path: NetworkPathFingerprint) {
         let now = Date()
         guard now.timeIntervalSince(lastPathRevalidationAt ?? .distantPast) >= Self.pathRevalidationCooldown else { return }
         lastPathRevalidationAt = now

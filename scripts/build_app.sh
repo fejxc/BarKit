@@ -22,6 +22,14 @@ fi
 cp "$EXECUTABLE" "$APP/Contents/MacOS/BarKit"
 chmod +x "$APP/Contents/MacOS/BarKit"
 
+if [ ! -f "Resources/AppIcon.icns" ] && [ -f "scripts/generate_icon.swift" ]; then
+  echo "== 生成应用图标 Resources/AppIcon.icns =="
+  swift scripts/generate_icon.swift
+fi
+if [ -f "Resources/AppIcon.icns" ]; then
+  cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,6 +39,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleIdentifier</key><string>dev.sunyun.barkit</string>
 	<key>CFBundleName</key><string>BarKit</string>
 	<key>CFBundleDisplayName</key><string>BarKit</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>${VERSION}</string>
 	<key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>

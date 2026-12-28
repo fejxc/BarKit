@@ -37,14 +37,31 @@ public struct LogEntry: Identifiable, Equatable, Sendable {
 /// 独立于 MainActor 的磁盘写入器：句柄与串行队列封装在此，避免跨线程访问隔离状态。
 private final class DiskLogWriter: @unchecked Sendable {
     let directoryURL: URL
-    var fileSizeLimit: Int = 2 * 1024 * 1024
+    private var fileSizeLimit: Int = 2 * 1024 * 1024
     private let queue = DispatchQueue(label: "dev.sunyun.barkit.logdisk", qos: .utility)
     private var handles: [String: FileHandle] = [:]
+    private var fileSizes: [String: Int] = [:]
+    private let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
 
-    init(directoryURL: URL) {
+    init(directoryURL: URL, fileSizeLimit: Int = 2 * 1024 * 1024) {
         self.directoryURL = directoryURL
+        self.fileSizeLimit = fileSizeLimit
         BarKitPaths.ensureDirectory(directoryURL)
         queue.sync { _ = openHandle(for: "app") }
+    }
+
+    deinit {
+        for handle in handles.values {
+            try? handle.close()
+        }
+    }
+
+    func setFileSizeLimit(_ limit: Int) {
+        queue.async { self.fileSizeLimit = limit }
     }
 
     func writeAsync(_ entry: LogEntry) {
@@ -62,25 +79,24 @@ private final class DiskLogWriter: @unchecked Sendable {
             FileManager.default.createFile(atPath: url.path, contents: nil)
         }
         guard let handle = try? FileHandle(forWritingTo: url) else { return nil }
-        _ = try? handle.seekToEnd()
+        let endOffset = (try? handle.seekToEnd()) ?? 0
         handles[key] = handle
+        fileSizes[key] = Int(endOffset)
         return handle
     }
 
     private func write(_ entry: LogEntry) {
         let key = entry.moduleID ?? "app"
         let target = url(for: key)
-        if let size = try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int,
-           size > fileSizeLimit {
+        if (fileSizes[key] ?? 0) > fileSizeLimit {
             rotate(key: key, url: target)
         }
         guard let handle = openHandle(for: key) else { return }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let line = "\(formatter.string(from: entry.timestamp)) [\(entry.level.displayName)] \(entry.message)\n"
+        let line = "\(dateFormatter.string(from: entry.timestamp)) [\(entry.level.displayName)] \(entry.message)\n"
+        let data = Data(line.utf8)
         do {
-            try handle.seekToEnd()
-            try handle.write(contentsOf: Data(line.utf8))
+            try handle.write(contentsOf: data)
+            fileSizes[key, default: 0] += data.count
         } catch {
             Logger(subsystem: BarKitPaths.bundleID, category: "logs")
                 .error("磁盘日志写入失败：\(error.localizedDescription, privacy: .public)")
@@ -88,8 +104,9 @@ private final class DiskLogWriter: @unchecked Sendable {
     }
 
     private func rotate(key: String, url: URL) {
-        handles[key]?.closeFile()
+        try? handles[key]?.close()
         handles.removeValue(forKey: key)
+        fileSizes[key] = 0
         let archived = url.deletingLastPathComponent()
             .appendingPathComponent(url.deletingPathExtension().lastPathComponent + ".log.1")
         try? FileManager.default.removeItem(at: archived)
@@ -107,8 +124,14 @@ public final class LogStore {
     nonisolated public static let capacity = 500
     public static let shared = LogStore()
 
+    private static let exportDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
     public var fileSizeLimit: Int = 2 * 1024 * 1024 {
-        didSet { writer?.fileSizeLimit = fileSizeLimit }
+        didSet { writer?.setFileSizeLimit(fileSizeLimit) }
     }
     public private(set) var directoryURL: URL?
     private var writer: DiskLogWriter?
@@ -120,9 +143,7 @@ public final class LogStore {
         guard persistToDisk else { return }
         let dir = directoryURL ?? BarKitPaths.logsDirectory
         self.directoryURL = dir
-        let disk = DiskLogWriter(directoryURL: dir)
-        disk.fileSizeLimit = fileSizeLimit
-        self.writer = disk
+        self.writer = DiskLogWriter(directoryURL: dir, fileSizeLimit: fileSizeLimit)
         append("BarKit 启动（日志目录：\(dir.path)）", level: .info, moduleID: nil)
     }
 
@@ -150,14 +171,18 @@ public final class LogStore {
 
     public func removeAll() { entries.removeAll() }
 
-    public func exportText(moduleID: String? = nil, redacted: Bool = true) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return entries.filter { moduleID == nil || $0.moduleID == moduleID }
-            .map { entry in
-                let body = redacted ? LogRedaction.redact(entry.message, options: .all) : entry.message
-                return "\(formatter.string(from: entry.timestamp)) [\(entry.level.displayName)] \(body)"
-            }
-            .joined(separator: "\n")
+    public func exportText(moduleID: String? = nil, redacted: Bool = true, limit: Int? = nil) -> String {
+        let filtered = entries.filter { moduleID == nil || $0.moduleID == moduleID }
+        let slice: ArraySlice<LogEntry>
+        if let limit, limit > 0, filtered.count > limit {
+            slice = filtered.suffix(limit)
+        } else {
+            slice = filtered[...]
+        }
+        return slice.map { entry in
+            let body = redacted ? LogRedaction.redact(entry.message, options: .all) : entry.message
+            return "\(Self.exportDateFormatter.string(from: entry.timestamp)) [\(entry.level.displayName)] \(body)"
+        }
+        .joined(separator: "\n")
     }
 }

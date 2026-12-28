@@ -1,5 +1,6 @@
 _refs/
 .build/
 build/
+.workbuddy/
 .DS_Store
 *.swp

@@ -69,14 +69,16 @@ struct GeneralSettingsView: View {
                             .toggleStyle(.switch)
                             .labelsHidden()
                     }
-                    Divider()
-                    settingRow(
-                        title: L10n.t("启动时检查更新"),
-                        subtitle: L10n.t("只读 GitHub 公开接口比对版本号，不上传任何数据；发现新版本时在菜单栏提示。")
-                    ) {
-                        Toggle(isOn: updateCheckBinding) { EmptyView() }
-                            .toggleStyle(.switch)
-                            .labelsHidden()
+                    if !model.isEmbeddedInHost {
+                        Divider()
+                        settingRow(
+                            title: L10n.t("启动时检查更新"),
+                            subtitle: L10n.t("只读 GitHub 公开接口比对版本号，不上传任何数据；发现新版本时在菜单栏提示。")
+                        ) {
+                            Toggle(isOn: updateCheckBinding) { EmptyView() }
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                        }
                     }
                     Divider()
                     settingRow(
@@ -119,54 +121,59 @@ struct GeneralSettingsView: View {
                     Text(L10n.t("ProxyBridge · SSH 反向代理管理工具"))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(Palette.ink)
-                    Text(L10n.t("版本：") + AppViewModel.currentVersion)
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.muted)
-                    if let update = model.updateInfo {
-                        Text(L10n.t("有新版本 ") + "v\(update.latestVersion)" + L10n.t(" 可用"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.blue)
-                    }
                     Text(L10n.t("通过 SSH 将 Mac 本地代理转发至服务器的回环端口。"))
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button(L10n.t("检查更新")) {
-                            Task { await model.checkForUpdates(manual: true) }
-                        }
-                        .disabled(model.updateCheckUIState == .checking)
-                        if model.updateCheckUIState == .checking {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(L10n.t("正在检查…"))
-                                .font(.subheadline)
-                                .foregroundStyle(Palette.muted)
-                        }
-                        if model.updateInfo != nil {
-                            Button(L10n.t("打开发布页")) { model.openReleasePage() }
-                        }
-                    }
-                    .padding(.top, 4)
-                    // 手动检查的可见反馈（此前只写日志，界面无感）
-                    switch model.updateCheckUIState {
-                    case .failed(let reason):
-                        Text(reason)
+                    if model.isEmbeddedInHost {
+                        Text("应用版本与更新已由 BarKit 通用设置统一管理。")
+                            .font(.caption)
+                            .foregroundStyle(Palette.muted)
+                    } else {
+                        Text(L10n.t("版本：") + AppViewModel.currentVersion)
                             .font(.subheadline)
-                            .foregroundStyle(Palette.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                    case .idle:
+                            .foregroundStyle(Palette.muted)
                         if let update = model.updateInfo {
-                            Text(L10n.t("发现新版本 v") + update.latestVersion + L10n.t("（当前 v") + AppViewModel.currentVersion + L10n.t("）"))
+                            Text(L10n.t("有新版本 ") + "v\(update.latestVersion)" + L10n.t(" 可用"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Palette.blue)
-                        } else {
-                            Text(L10n.t("已是最新版本（v") + AppViewModel.currentVersion + L10n.t("）"))
-                                .font(.subheadline)
-                                .foregroundStyle(Palette.muted)
                         }
-                    case .checking:
-                        EmptyView()
+                        HStack {
+                            Button(L10n.t("检查更新")) {
+                                Task { await model.checkForUpdates(manual: true) }
+                            }
+                            .disabled(model.updateCheckUIState == .checking)
+                            if model.updateCheckUIState == .checking {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(L10n.t("正在检查…"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(Palette.muted)
+                            }
+                            if model.updateInfo != nil {
+                                Button(L10n.t("打开发布页")) { model.openReleasePage() }
+                            }
+                        }
+                        .padding(.top, 4)
+                        switch model.updateCheckUIState {
+                        case .failed(let reason):
+                            Text(reason)
+                                .font(.subheadline)
+                                .foregroundStyle(Palette.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        case .idle:
+                            if let update = model.updateInfo {
+                                Text(L10n.t("发现新版本 v") + update.latestVersion + L10n.t("（当前 v") + AppViewModel.currentVersion + L10n.t("）"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Palette.blue)
+                            } else {
+                                Text(L10n.t("已是最新版本（v") + AppViewModel.currentVersion + L10n.t("）"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(Palette.muted)
+                            }
+                        case .checking:
+                            EmptyView()
+                        }
                     }
                 }
                 .padding(.vertical, 2)

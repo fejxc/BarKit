@@ -10,7 +10,7 @@ import SwiftUI
 public final class FrpBarToolModule: ToolModule, ObservableObject {
     public let id = FrpBarStoredConfig.moduleID
     public let displayName = "FrpBar"
-    public let symbolName = "tunnel"
+    public let symbolName = "arrow.left.arrow.right"
 
     @Published public private(set) var statusSummary: String = "尚未检测"
 
@@ -22,6 +22,7 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
     private var context: CoreContext?
     private var eventToken: UUID?
     private var statusCancellable: AnyCancellable?
+    private var lastReportedStatus: (health: ModuleHealth, summary: String)?
     private var editorWindow: NSWindow?
 
     public convenience init() {
@@ -37,7 +38,13 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state, proxies in
                 guard let self else { return }
-                self.statusSummary = FrpBarToolModule.summary(for: state, proxies: proxies, serverText: self.monitor.config?.serverText)
+                let nextSummary = FrpBarToolModule.summary(for: state, proxies: proxies, serverText: self.monitor.config?.serverText)
+                let nextHealth = self.health
+                if let last = self.lastReportedStatus, last.health == nextHealth, last.summary == nextSummary {
+                    return
+                }
+                self.lastReportedStatus = (nextHealth, nextSummary)
+                self.statusSummary = nextSummary
                 self.context?.statusNotifier.notify()
             }
     }
@@ -47,6 +54,7 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
         monitor.start()
         monitor.applyInitialState()
         statusSummary = Self.summary(for: monitor.state, proxies: monitor.proxies, serverText: monitor.config?.serverText)
+        lastReportedStatus = (health, statusSummary)
         context.logStore.append("FrpBar 已启动（配置：\(monitor.configPath)）", level: .info, moduleID: id)
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
             MainActor.assumeIsolated { self?.onSystemEvent(event) }
@@ -61,9 +69,11 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
         monitor.handleAppQuit(forceStop: true)
         editorWindow?.close()
         editorWindow = nil
-        statusSummary = "已关闭"
-        context?.statusNotifier.notify()
+        let notifier = context?.statusNotifier
         context = nil
+        statusSummary = "已关闭"
+        lastReportedStatus = (.disabled, statusSummary)
+        notifier?.notify()
     }
 
     public func onSystemEvent(_ event: SystemEvent) {
@@ -71,13 +81,20 @@ public final class FrpBarToolModule: ToolModule, ObservableObject {
         case .wake, .networkRestored, .networkPathChanged(_), .locationChanged(_):
             monitor.refreshFromSystemEvent()
         case .sleep:
-            break
+            monitor.handleSystemSleep()
         }
     }
 
     private static func summary(for state: OverallState, proxies: [ProxyDisplay], serverText: String?) -> String {
-        let running = proxies.filter { $0.chip == .running }.count
-        let proxyText = proxies.isEmpty ? "" : " · \(running)/\(proxies.count) 运行中"
+        let proxyText: String
+        if proxies.isEmpty {
+            proxyText = ""
+        } else if state == .runningNoAdmin {
+            proxyText = " · \(proxies.count) 个隧道"
+        } else {
+            let running = proxies.filter { $0.chip == .running }.count
+            proxyText = " · \(running)/\(proxies.count) 运行中"
+        }
         let server = serverText.map { " · \($0)" } ?? ""
         return state.label + proxyText + server
     }
@@ -129,33 +146,39 @@ private struct FrpBarOverviewRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(FrpHealthMapper.health(for: monitor.state).color)
-                        .frame(width: 8, height: 8)
+                HStack(spacing: 6) {
                     Text(proxyCountText)
                         .font(.caption.weight(.semibold))
-                    Text(monitor.state.label)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                    if !stateDetail.isEmpty {
+                        Text(stateDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Text(monitor.config?.serverText ?? "未选择配置文件")
-                    .font(.caption2)
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            Button(monitor.state.isRunning ? "停止" : "启动") {
-                Task {
-                    if monitor.state.isRunning { await monitor.stopFrpc() }
-                    else { await monitor.startFrpc() }
+            if monitor.state.isRunning {
+                Button("停止") {
+                    Task { await monitor.stopFrpc() }
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else {
+                Button("启动") {
+                    Task { await monitor.startFrpc() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
             Button("重启") {
                 Task { await monitor.restartFrpc() }
             }
@@ -174,7 +197,24 @@ private struct FrpBarOverviewRow: View {
 
     private var proxyCountText: String {
         guard !monitor.proxies.isEmpty else { return "0 个隧道" }
+        if monitor.state == .runningNoAdmin {
+            return "\(monitor.proxies.count) 个隧道"
+        }
         let ok = monitor.proxies.filter { $0.chip == .running }.count
-        return "\(ok)/\(monitor.proxies.count) 运行中"
+        return "\(ok)/\(monitor.proxies.count) 在线"
+    }
+
+    private var stateDetail: String {
+        switch monitor.state {
+        case .runningOK: return "全部正常"
+        case .runningWithError: return "有代理异常"
+        case .runningNoAdmin: return "未开启管理接口"
+        case .serverUnreachable: return "未连接服务器"
+        case .adminAuthFailed: return "管理接口认证失败"
+        case .starting: return "启动中…"
+        case .stopped: return "未运行"
+        case .configError: return "配置不可用"
+        case .unknown: return "检测中…"
+        }
     }
 }

@@ -20,8 +20,8 @@ final class ModuleRegistry: ObservableObject {
 
     private let context: CoreContext
     private let stateStore: ModuleConfigStore
-    private var eventToken: UUID?
     private var statusCancellable: AnyCancellable?
+    private var lastStatusDigest: (health: ModuleHealth, tooltip: String)?
 
     init(context: CoreContext? = nil, factories: [() -> any ToolModule] = []) {
         let resolved = context ?? CoreContext()
@@ -30,15 +30,18 @@ final class ModuleRegistry: ObservableObject {
         self.modules = factories.map { $0() }
         let saved = stateStore.load(RegistryState.self, default: RegistryState())
         self.enabledIDs = Set(modules.filter { saved.enabled[$0.id] ?? true }.map(\.id))
-        self.eventToken = resolved.eventBus.subscribe(owner: self) { [weak self] event in
-            guard let self else { return }
-            for module in self.enabledModules {
-                module.onSystemEvent(event)
-            }
-        }
+        // 各模块在 start/stop 内部自行管理 eventBus 订阅，宿主不再重复转发，避免系统事件双发。
         self.statusCancellable = resolved.statusNotifier.$revision
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let digest = (self.aggregateHealth, self.tooltipText)
+                if let last = self.lastStatusDigest, last.health == digest.0, last.tooltip == digest.1 {
+                    return
+                }
+                self.lastStatusDigest = digest
+                self.objectWillChange.send()
+            }
     }
 
     var enabledModules: [any ToolModule] {

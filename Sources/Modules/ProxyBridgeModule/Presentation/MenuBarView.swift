@@ -57,18 +57,22 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                if confirmQuit {
-                    quitConfirmBar
+        VStack(alignment: .leading, spacing: model.isEmbeddedInHost ? 10 : 14) {
+            if !model.isEmbeddedInHost || confirmQuit {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !model.isEmbeddedInHost {
+                        header
+                    }
+                    if confirmQuit {
+                        quitConfirmBar
+                    }
                 }
+                .padding(.horizontal, 14)
             }
-            .padding(.horizontal, 16)
 
             ScrollView(.vertical) {
                 scrollableBody
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 2)
                     .background {
                         GeometryReader { proxy in
@@ -88,16 +92,16 @@ struct MenuBarView: View {
             }
 
             if !model.profiles.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     actions
                     links
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
             }
         }
-        .padding(.vertical, 16)
-        .frame(width: 368)
-        .background(.regularMaterial)
+        .padding(.vertical, model.isEmbeddedInHost ? 12 : 16)
+        .frame(maxWidth: .infinity)
+        .background(model.isEmbeddedInHost ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.regularMaterial))
         .onDisappear { cancelQuit() }
     }
 

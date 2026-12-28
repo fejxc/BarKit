@@ -23,6 +23,80 @@ protocol SSHProcessHandle: AnyObject, Sendable {
     func closeResources()
 }
 
+private final class ProcessExitWaitState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var finished = false
+    private var result = false
+
+    func attach(_ continuation: CheckedContinuation<Bool, Never>) {
+        lock.lock()
+        if finished {
+            let value = result
+            lock.unlock()
+            continuation.resume(returning: value)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func complete(_ value: Bool) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        result = value
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: value)
+    }
+}
+
+extension SSHProcessHandle {
+    /// 事件驱动等待子进程退出（基于 `onExit` + 单次超时计时，取代 100ms 忙等轮询）。
+    /// 返回 `true` 表示进程在超时前自行退出，`false` 表示超时或任务取消（已尝试终止进程）。
+    func waitForExit(timeout: TimeInterval) async -> Bool {
+        if !isRunning { return true }
+
+        let state = ProcessExitWaitState()
+        let previousOnExit = onExit
+        onExit = { code in
+            previousOnExit?(code)
+            state.complete(true)
+        }
+        if !isRunning {
+            state.complete(true)
+            return true
+        }
+
+        let timeoutTask = Task.detached(priority: .utility) { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(max(0.01, timeout)), clock: .continuous)
+            } catch {
+                return
+            }
+            self?.terminate()
+            state.complete(false)
+        }
+
+        return await withTaskCancellationHandler {
+            let exited: Bool = await withCheckedContinuation { continuation in
+                state.attach(continuation)
+            }
+            timeoutTask.cancel()
+            return exited
+        } onCancel: {
+            timeoutTask.cancel()
+            terminate()
+            state.complete(false)
+        }
+    }
+}
+
 /// 进程工厂抽象。
 protocol SSHProcessFactory: AnyObject, Sendable {
     func make(arguments: [String], environment: [String: String]) -> SSHProcessHandle

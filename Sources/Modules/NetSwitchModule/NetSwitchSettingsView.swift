@@ -8,11 +8,12 @@ struct NetSwitchSettingsView: View {
     @State private var availableLocations: [String] = []
     @State private var statusMessage: String = ""
     @State private var isCapturing: Bool = false
+    @State private var isSaving: Bool = false
     @State private var logText: String = ""
 
     let manager: NetSwitchNetworkManager
     let logStore: LogStore
-    let onSave: (NetSwitchConfig) -> (Bool, String)
+    let onSave: (NetSwitchConfig) async -> (Bool, String)
     let onRunCheckNow: () -> Void
 
     var body: some View {
@@ -90,27 +91,37 @@ struct NetSwitchSettingsView: View {
                     Text(statusMessage).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("保存并应用") {
+                Button(isSaving ? "正在应用…" : "保存并应用") {
+                    guard !isSaving else { return }
+                    isSaving = true
+                    statusMessage = "正在应用网络位置配置…"
                     config.sideRouterMAC = manager.normalizeMAC(config.sideRouterMAC)
-                    let result = onSave(config)
-                    statusMessage = result.1
-                    if result.0 { onRunCheckNow() }
-                    refreshLog()
+                    let snapshot = config
+                    Task {
+                        let result = await onSave(snapshot)
+                        isSaving = false
+                        statusMessage = result.1
+                        if result.0 { onRunCheckNow() }
+                        refreshLog()
+                    }
                 }
+                .disabled(isSaving)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
         .frame(width: 490, height: 620)
-        .onAppear {
-            availableLocations = manager.listLocations()
+        .task {
             refreshLog()
+            let mgr = manager
+            let locations = await Task.detached(priority: .utility) { mgr.listLocations() }.value
+            availableLocations = locations
         }
     }
 
     private func refreshLog() {
-        logText = logStore.exportText(moduleID: NetSwitchConfig.moduleID)
+        logText = logStore.exportText(moduleID: NetSwitchConfig.moduleID, redacted: false)
         if logText.isEmpty { logText = "暂无日志记录。" }
     }
 

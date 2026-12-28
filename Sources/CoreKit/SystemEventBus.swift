@@ -89,8 +89,9 @@ public final class SystemEventBus {
         subscribers.removeValue(forKey: token)
     }
 
-    /// 广播事件给所有存活订阅者（快照遍历，允许回调中增删订阅）。
+    /// 广播事件给所有存活订阅者（快照遍历，允许回调中增删订阅，并自动清理失效弱引用）。
     public func publish(_ event: SystemEvent) {
+        subscribers = subscribers.filter { $0.value.owner != nil }
         let snapshot = Array(subscribers.values)
         for subscriber in snapshot where subscriber.owner != nil {
             subscriber.handler(event)

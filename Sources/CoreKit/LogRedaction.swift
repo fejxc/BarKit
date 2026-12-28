@@ -15,18 +15,30 @@ public enum LogRedaction {
     }
 
     public static func sanitize(_ raw: String) -> String {
-        var out = String.UnicodeScalarView()
-        var iter = raw.unicodeScalars.makeIterator()
-        var pending: [Unicode.Scalar] = []
-
-        func flushPending() {
-            out.append(contentsOf: pending)
-            pending.removeAll()
+        // 快速路径：绝大多数日志不含控制字符且未超长，直接零拷贝返回。
+        var needsFiltering = false
+        var scalarCount = 0
+        for c in raw.unicodeScalars {
+            scalarCount += 1
+            if scalarCount > maxMessageLength {
+                needsFiltering = true
+                break
+            }
+            let v = c.value
+            if v == 0x1B || v == 0x7F || (v < 0x20 && v != 0x0A && v != 0x09)
+                || (v >= 0x80 && v <= 0x9F) || (v >= 0xAD && c.properties.generalCategory == .format) {
+                needsFiltering = true
+                break
+            }
         }
+        guard needsFiltering else { return raw }
+
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(min(raw.unicodeScalars.count, maxMessageLength))
+        var iter = raw.unicodeScalars.makeIterator()
 
         while let c = iter.next() {
             if c == "\u{1B}" { // ESC
-                flushPending()
                 var depth = 0
                 while let n = iter.next() {
                     if n == "[" && depth == 0 { depth = 1; continue }
@@ -50,10 +62,8 @@ public enum LogRedaction {
             let isC1 = (c.value >= 0x80 && c.value <= 0x9F)
             let isUnicodeFormat = c.properties.generalCategory == .format
             if !isAllowedControl && ((c.value < 0x20) || c.value == 0x7F || isC1 || isUnicodeFormat) { continue }
-            pending.append(c)
-            if pending.count > 64 { flushPending() }
+            out.append(c)
         }
-        flushPending()
         var s = String(out)
         if s.count > maxMessageLength {
             s = String(s.prefix(maxMessageLength)) + "…(截断)"
@@ -61,36 +71,107 @@ public enum LogRedaction {
         return s
     }
 
+    private static let keyPathSSHRegex = try! NSRegularExpression(pattern: #"(?:~|/[\w.\-]+(?:/[\w.\-]+)*)/\.ssh/[^\s"']+"#)
+    private static let keyPathFileRegex = try! NSRegularExpression(pattern: #"[^\s"]+\.(pem|key|p12|pfx)\b"#)
+    private static let userHostRegex = try! NSRegularExpression(pattern: #"[A-Za-z_][A-Za-z0-9._-]*@[A-Za-z0-9.-]+"#)
+    private static let ipAddressRegex = try! NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#)
+    private static let bearerTokenRegex = try! NSRegularExpression(pattern: #"(?i)(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#)
+    private static let kvSecretRegex = try! NSRegularExpression(pattern: #"(?i)\b(access[_-]?token|api[_-]?key|apikey|client[_-]?secret|token|password)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9._~+/=-]{8,}"#)
+    private static let prefixedTokenRegex = try! NSRegularExpression(pattern: #"(?i)\b(sk|gh[pousr])-[A-Za-z0-9_-]{16,}"#)
+    private static let hexTokenRegex = try! NSRegularExpression(pattern: #"\b[0-9a-fA-F]{32,}\b"#)
+    private static let sshPublicKeyRegex = try! NSRegularExpression(pattern: #"ssh-(rsa|ed25519|dss|ecDSA) [A-Za-z0-9+/=]{20,}"#)
+
     public static func redact(_ message: String, options: Options = .all) -> String {
-        var s = message
-        if options.contains(.keyPaths) {
-            s = replace(pattern: #"(?:~|/[\w.\-]+(?:/[\w.\-]+)*)/\.ssh/[^\s"']+"#, in: s, with: "[密钥路径]")
-            s = replace(pattern: #"[^\s"]+\.(pem|key|p12|pfx)\b"#, in: s, with: "[密钥文件]")
+        guard !message.isEmpty else { return message }
+
+        // 单遍 UTF-8 扫描提取字符特征，跳过不可能命中的正则，普通日志实现零正则零拷贝。
+        var hasDot = false
+        var hasAt = false
+        var hasSlash = false
+        var hasDigit = false
+        var hasColonOrEq = false
+        var hasDash = false
+        var hasSpace = false
+        var hexRun = 0
+        var maxHexRun = 0
+        var asciiAlnumCount = 0
+
+        for byte in message.utf8 {
+            switch byte {
+            case 0x2E: hasDot = true; hexRun = 0       // '.'
+            case 0x40: hasAt = true; hexRun = 0        // '@'
+            case 0x2F: hasSlash = true; hexRun = 0     // '/'
+            case 0x3A, 0x3D: hasColonOrEq = true; hexRun = 0 // ':' '='
+            case 0x2D: hasDash = true; hexRun = 0      // '-'
+            case 0x20, 0x09: hasSpace = true; hexRun = 0
+            case 0x30...0x39:
+                hasDigit = true
+                asciiAlnumCount += 1
+                hexRun += 1
+                if hexRun > maxHexRun { maxHexRun = hexRun }
+            case 0x41...0x46, 0x61...0x66:
+                asciiAlnumCount += 1
+                hexRun += 1
+                if hexRun > maxHexRun { maxHexRun = hexRun }
+            case 0x47...0x5A, 0x67...0x7A:
+                asciiAlnumCount += 1
+                hexRun = 0
+            default:
+                hexRun = 0
+            }
         }
-        if options.contains(.userHost) {
-            s = replace(pattern: #"[A-Za-z_][A-Za-z0-9._-]*@[A-Za-z0-9.-]+"#, in: s, with: "[用户@主机]")
+
+        let checkKeyPaths = options.contains(.keyPaths) && ((hasSlash && hasDot) || hasDot)
+        let checkUserHost = options.contains(.userHost) && hasAt
+        let checkIP = options.contains(.ipAddresses) && hasDot && hasDigit
+        let checkBearer = options.contains(.tokens) && hasSpace && asciiAlnumCount >= 13
+        let checkKV = options.contains(.tokens) && hasColonOrEq && asciiAlnumCount >= 13
+        let checkPrefixed = options.contains(.tokens) && hasDash && asciiAlnumCount >= 18
+        let checkHex = options.contains(.tokens) && maxHexRun >= 32
+        let checkSSHPubKey = hasDash && hasSpace && asciiAlnumCount >= 26
+
+        guard checkKeyPaths || checkUserHost || checkIP || checkBearer || checkKV || checkPrefixed || checkHex || checkSSHPubKey else {
+            return message
         }
-        if options.contains(.ipAddresses) {
-            s = replace(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#, in: s, with: "[IP]")
+
+        let ns = NSMutableString(string: message)
+        if checkKeyPaths {
+            if hasSlash && message.contains("/.ssh/") {
+                replace(keyPathSSHRegex, in: ns, with: "[密钥路径]")
+            }
+            if hasDot {
+                replace(keyPathFileRegex, in: ns, with: "[密钥文件]")
+            }
         }
-        if options.contains(.tokens) {
-            s = replace(pattern: #"(?i)(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, in: s, with: "$1 [凭据]")
-            s = replace(pattern: #"(?i)\b(access[_-]?token|api[_-]?key|apikey|client[_-]?secret|token|password)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9._~+/=-]{8,}"#, in: s, with: "$1=[凭据]")
-            s = replace(pattern: #"(?i)\b(sk|gh[pousr])-[A-Za-z0-9_-]{16,}"#, in: s, with: "[凭据]")
-            s = replace(pattern: #"\b[0-9a-fA-F]{32,}\b"#, in: s, with: "[十六进制串]")
+        if checkUserHost {
+            replace(userHostRegex, in: ns, with: "[用户@主机]")
         }
-        s = replace(pattern: #"ssh-(rsa|ed25519|dss|ecDSA) [A-Za-z0-9+/=]{20,}"#, in: s, with: "[公钥内容]")
-        return s
+        if checkIP {
+            replace(ipAddressRegex, in: ns, with: "[IP]")
+        }
+        if checkBearer {
+            replace(bearerTokenRegex, in: ns, with: "$1 [凭据]")
+        }
+        if checkKV {
+            replace(kvSecretRegex, in: ns, with: "$1=[凭据]")
+        }
+        if checkPrefixed {
+            replace(prefixedTokenRegex, in: ns, with: "[凭据]")
+        }
+        if checkHex {
+            replace(hexTokenRegex, in: ns, with: "[十六进制串]")
+        }
+        if checkSSHPubKey && message.contains("ssh-") {
+            replace(sshPublicKeyRegex, in: ns, with: "[公钥内容]")
+        }
+        return ns as String
     }
 
     public static func sanitizeForStorage(_ raw: String) -> String {
         redact(sanitize(raw), options: .all)
     }
 
-    private static func replace(pattern: String, in text: String, with replacement: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return text }
-        let ns = NSMutableString(string: text)
-        re.replaceMatches(in: ns, range: NSRange(location: 0, length: ns.length), withTemplate: replacement)
-        return ns as String
+    private static func replace(_ regex: NSRegularExpression, in text: NSMutableString, with replacement: String) {
+        regex.replaceMatches(in: text, range: NSRange(location: 0, length: text.length), withTemplate: replacement)
     }
 }
