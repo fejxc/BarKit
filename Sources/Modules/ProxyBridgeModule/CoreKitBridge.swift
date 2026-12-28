@@ -126,20 +126,7 @@ final class KeychainPasswordStore: PasswordStoring, @unchecked Sendable {
     }
 }
 
-// MARK: - 系统服务：复用 CoreKit.SystemEventBus / LoginItemService，不重复建 NWPathMonitor / NSWorkspace
-
-enum LoginItemState: Equatable {
-    case disabled, enabled, requiresApproval, unavailable
-
-    var description: String {
-        switch self {
-        case .disabled: return "未开启登录启动"
-        case .enabled: return "已在系统注册，登录后启动应用"
-        case .requiresApproval: return "等待系统授权：请到系统设置的「通用 → 登录项」确认"
-        case .unavailable: return "系统未找到此应用；请先安装到 Applications"
-        }
-    }
-}
+// MARK: - 系统服务：复用 CoreKit.SystemEventBus，不重复建 NWPathMonitor / NSWorkspace
 
 enum NotificationPermission: Equatable, Sendable {
     case notDetermined, allowed, denied
@@ -159,11 +146,8 @@ protocol AppSystemIntegrating: AnyObject {
     var onWake: (() -> Void)? { get set }
     var onNetworkRestored: (() -> Void)? { get set }
     var onNetworkPathChanged: ((NetworkPathFingerprint) -> Void)? { get set }
-    var loginState: LoginItemState { get }
-    func setLoginEnabled(_ enabled: Bool) async throws
     func notificationPermission(request: Bool) async throws -> NotificationPermission
     func postNotification(profileID: UUID, body: String) async throws
-    func postUpdateNotification(version: String) async throws
     func clearNotifications()
     func stopObserving()
 }
@@ -195,19 +179,6 @@ final class CoreKitSystemServices: AppSystemIntegrating {
         }
     }
 
-    var loginState: LoginItemState {
-        switch LoginItemService.status {
-        case .enabled: return .enabled
-        case .requiresApproval: return .requiresApproval
-        case .disabled: return .disabled
-        case .unavailable: return .unavailable
-        }
-    }
-
-    func setLoginEnabled(_ enabled: Bool) async throws {
-        try await LoginItemService.setEnabled(enabled)
-    }
-
     func notificationPermission(request: Bool) async throws -> NotificationPermission {
         let center = UNUserNotificationCenter.current()
         let rawStatus: Int = await withCheckedContinuation { continuation in
@@ -237,16 +208,6 @@ final class CoreKitSystemServices: AppSystemIntegrating {
             center.removePendingNotificationRequests(withIdentifiers: [id])
             center.removeDeliveredNotifications(withIdentifiers: [id])
         }
-    }
-
-    func postUpdateNotification(version: String) async throws {
-        guard !Task.isCancelled, try await notificationPermission(request: false) == .allowed else { return }
-        let center = UNUserNotificationCenter.current()
-        let content = UNMutableNotificationContent()
-        content.title = "BarKit 有新版本"
-        content.body = "v\(version) 已发布，打开菜单栏面板可前往下载。"
-        content.sound = .default
-        try await center.add(UNNotificationRequest(identifier: "update-\(version)", content: content, trigger: nil))
     }
 
     func clearNotifications() {

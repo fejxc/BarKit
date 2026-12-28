@@ -78,10 +78,8 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         let model = injectedViewModel ?? AppViewModel.live(
             logStore: context.logStore,
             eventBus: context.eventBus,
-            subscribeToSystemEvents: false,
-            enableUpdates: false
+            subscribeToSystemEvents: false
         )
-        model.isEmbeddedInHost = true
         model.showSettingsWindow = { [weak self] in self?.openSettingsWindow() }
         self.viewModel = model
 

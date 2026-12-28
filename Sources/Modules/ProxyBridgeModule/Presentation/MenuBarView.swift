@@ -7,10 +7,6 @@ import AppKit
 @MainActor
 struct MenuBarView: View {
     @Environment(AppViewModel.self) private var model
-    /// 退出二步确认（MenuBarExtra 面板里系统 confirmationDialog 常无法呈现，
-    /// 改为面板内联确认条；8 秒无操作自动复位）。
-    @State private var confirmQuit = false
-    @State private var confirmQuitResetTask: Task<Void, Never>?
     /// 健康检查详情默认折叠；手动展开与「含失败自动展开」取或。
     @State private var showAllChecks = false
     /// 记录中间可滚动区域的自然高度：内容短时贴合自适应，超长时限制在屏幕可见区内滚动，保证底部操作按钮永不被挤出视野。
@@ -27,49 +23,8 @@ struct MenuBarView: View {
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
-    /// 是否有活跃隧道（退出前二次确认用）。
-    private var hasActiveTunnel: Bool {
-        model.profiles.contains { model.tunnel.isActive(profileID: $0.id) }
-    }
-
-    /// 活跃隧道数量（确认条文案用）。
-    private var activeTunnelCount: Int {
-        model.profiles.filter { model.tunnel.isActive(profileID: $0.id) }.count
-    }
-
-    private func requestQuit() {
-        guard hasActiveTunnel else {
-            NSApplication.shared.terminate(nil) // 触发 willTerminate → 清理全部子进程
-            return
-        }
-        confirmQuit = true
-        confirmQuitResetTask?.cancel()
-        confirmQuitResetTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            guard !Task.isCancelled else { return }
-            confirmQuit = false
-        }
-    }
-
-    private func cancelQuit() {
-        confirmQuitResetTask?.cancel()
-        confirmQuit = false
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: model.isEmbeddedInHost ? 10 : 14) {
-            if !model.isEmbeddedInHost || confirmQuit {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !model.isEmbeddedInHost {
-                        header
-                    }
-                    if confirmQuit {
-                        quitConfirmBar
-                    }
-                }
-                .padding(.horizontal, 14)
-            }
-
+        VStack(alignment: .leading, spacing: 10) {
             ScrollView(.vertical) {
                 scrollableBody
                     .padding(.horizontal, 14)
@@ -99,18 +54,14 @@ struct MenuBarView: View {
                 .padding(.horizontal, 14)
             }
         }
-        .padding(.vertical, model.isEmbeddedInHost ? 12 : 16)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .background(model.isEmbeddedInHost ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.regularMaterial))
-        .onDisappear { cancelQuit() }
+        .background(Color.clear)
     }
 
     @ViewBuilder
     private var scrollableBody: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let update = model.updateInfo {
-                updateBanner(update)
-            }
             if model.profiles.isEmpty {
                 emptyState
             } else {
@@ -143,119 +94,6 @@ struct MenuBarView: View {
     }
 
     /// 退出确认条：面板内联，不依赖系统对话框。
-    private var quitConfirmBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Palette.red)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(format: L10n.t("退出将断开 %d 条活跃隧道"), activeTunnelCount))
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(Palette.ink)
-                Text(L10n.t("SSH 进程会被终止，不会遗留。"))
-                    .font(.footnote)
-                    .foregroundStyle(Palette.muted)
-            }
-            Spacer(minLength: 4)
-            Button {
-                cancelQuit()
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Text(L10n.t("确认退出"))
-            }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
-            .tint(Palette.red)
-            Button(L10n.t("取消"), role: .cancel) {
-                cancelQuit()
-            }
-            .controlSize(.small)
-            .buttonStyle(.bordered)
-        }
-        .padding(10)
-        .background(Palette.softFill)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.t("退出确认"))
-    }
-
-    /// 新版本横幅：面板顶部醒目入口；支持应用内下载安装（含进度与失败原因）。
-    private func updateBanner(_ update: UpdateInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                model.openReleasePage()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .foregroundStyle(Palette.blue)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("新版本 ") + "v\(update.latestVersion) " + L10n.t("可用"))
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(Palette.ink)
-                        Text("v\(Self.currentVersion) → v\(update.latestVersion)")
-                            .font(.footnote)
-                            .foregroundStyle(Palette.muted)
-                            .monospacedDigit()
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "arrow.right.circle")
-                        .foregroundStyle(Palette.blue)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.t("新版本提示"))
-
-            switch model.updateInstallState {
-            case .idle:
-                if model.updateInfo?.dmgURL != nil {
-                    Button {
-                        model.downloadAndInstallUpdate()
-                    } label: {
-                        Label(L10n.t("自动更新（下载 · 校验 · 安装）"), systemImage: "arrow.down.circle")
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.regular)
-                    .buttonStyle(.borderedProminent)
-                }
-            case .downloading(let progress):
-                VStack(alignment: .leading, spacing: 4) {
-                    ProgressView(value: progress)
-                    Text(L10n.t("正在下载更新…") + " \(Int(progress * 100))%")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.muted)
-                }
-            case .verifying:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n.t("正在校验 SHA-256…")).font(.footnote)
-                }
-            case .installing:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n.t("正在安装并重启…")).font(.footnote)
-                }
-            case .failed(let reason):
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(reason)
-                        .font(.footnote)
-                        .foregroundStyle(Palette.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button(L10n.t("重试下载")) { model.downloadAndInstallUpdate() }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
-                }
-            }
-        }
-        .padding(10)
-        .background(Palette.softFill)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private static var currentVersion: String { AppViewModel.currentVersion }
-
     // MARK: 头部
 
     private var header: some View {
@@ -277,18 +115,6 @@ struct MenuBarView: View {
                     .foregroundStyle(Palette.muted)
             }
             Spacer(minLength: 0)
-            if !model.isEmbeddedInHost {
-                Button {
-                    requestQuit()
-                } label: {
-                    Image(systemName: "power")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Palette.muted)
-                }
-                .buttonStyle(.plain)
-                .help(L10n.t("退出 ProxyBridge"))
-                .accessibilityLabel(L10n.t("退出 ProxyBridge"))
-            }
             Button {
                 openSettingsFront(tab: .servers)
             } label: {

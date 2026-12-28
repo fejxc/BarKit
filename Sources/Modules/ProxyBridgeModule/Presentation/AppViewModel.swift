@@ -40,8 +40,6 @@ final class AppViewModel {
     let secrets: any PasswordStoring
     private let hostKeys: HostKeyPromptCoordinator
     private let notifications: ConnectionNotificationScheduler
-    /// 更新流（检查 + 提醒 + 应用内安装）：逻辑自治，见 UpdateCoordinator。
-    let updates: UpdateCoordinator
     /// 防「空闲休眠」电源断言：nil = 功能不可用。
     private let powerAssertion: (any PowerAssertionControlling)?
     /// 远端端口残留诊断清理：nil = 功能不可用。
@@ -105,8 +103,6 @@ final class AppViewModel {
     /// 空状态与服务器编辑页共用同一入口（概览页不在编辑器视图层级内）。
     var sshConfigImportEntries: [SSHConfigEntry]?
     var showSettingsWindow: (() -> Void)?
-    /// 由 BarKit 宿主注入：嵌入宿主时隐藏独立的「退出」按钮，退出统一由宿主管理。
-    var isEmbeddedInHost = false
     /// 剪贴板写入钩子（生产写 NSPasteboard.general；测试可替身以免污染宿主剪贴板）。
     var writeToPasteboard: (String) -> Void = { text in
         NSPasteboard.general.clearContents()
@@ -116,29 +112,6 @@ final class AppViewModel {
     typealias HostKeyScanState = HostKeyPromptCoordinator.ScanState
     var pendingHostKeyProfileId: UUID? { hostKeys.pendingID }
     var hostKeyScan: HostKeyScanState { hostKeys.state }
-
-    // MARK: - 更新流 facade（实现在 UpdateCoordinator；同名转发保持视图/测试访问路径不变）
-
-    var updateInfo: UpdateInfo? { updates.info }
-    var updateCheckUIState: UpdateCoordinator.CheckUIState { updates.checkUIState }
-    var updateInstallState: UpdateCoordinator.InstallUIState { updates.installState }
-    var relaunchAfterUpdate: (() -> Void)? {
-        get { updates.relaunchAfterUpdate }
-        set { updates.relaunchAfterUpdate = newValue }
-    }
-    static var currentVersion: String { UpdateCoordinator.currentVersion }
-
-    func checkForUpdates(manual: Bool) async {
-        await updates.checkForUpdates(manual: manual)
-    }
-
-    func openReleasePage() {
-        updates.openReleasePage()
-    }
-
-    func downloadAndInstallUpdate() {
-        updates.downloadAndInstallUpdate()
-    }
 
     // MARK: - 动态→静态回升（P1）
     /// 升回静态的冷却时长（防抖：代理不稳时避免模式反复横跳）。
@@ -173,14 +146,10 @@ final class AppViewModel {
 
     // MARK: - 系统服务（登录项 / 通知 / 睡眠唤醒）
     private let systemServices: (any AppSystemIntegrating)?
-    private(set) var loginLaunchEnabled = false
-    private(set) var loginStatusDescription = "仅安装后的应用可以设置登录启动"
     private(set) var notificationStatusDescription = "尚未授权通知"
-    private(set) var changingLoginState = false
     private var passwordPromptQueue: [UUID] = []
     var degradedNotificationDelaySeconds: Double = 60
     private var pendingStartupProfiles: Set<UUID> = []
-    private var loginErrorMessage: String?
     /// 上次因本地验证失败触发主动重扫的时间（代理波动场景闭环）。
     private var lastFailureRescanAt: Date?
     /// 上一次观测到的代理出口 IP（节点切换指纹比对）。
@@ -211,10 +180,8 @@ final class AppViewModel {
         trafficTotals: TrafficTotalsStore? = nil,
         systemServices: (any AppSystemIntegrating)? = nil,
         hostKeyTrust: (any HostKeyTrustProviding)? = nil,
-        updateChecker: (any UpdateChecking)? = nil,
         powerAssertion: (any PowerAssertionControlling)? = nil,
-        remoteJanitor: (any RemoteJanitorProviding)? = nil,
-        updateInstaller: (any UpdateInstalling)? = nil
+        remoteJanitor: (any RemoteJanitorProviding)? = nil
     ) {
         self.settingsStore = settingsStore
         self.tunnel = tunnel
@@ -227,22 +194,11 @@ final class AppViewModel {
         self.hostKeys = HostKeyPromptCoordinator(service: hostKeyTrust, logStore: logStore)
         self.notifications = ConnectionNotificationScheduler(services: systemServices, logStore: logStore)
         self.profileManager = ProfileManager(profileStore: profileStore, logStore: logStore)
-        self.updates = UpdateCoordinator(
-            updateChecker: updateChecker,
-            updateInstaller: updateInstaller,
-            logStore: logStore
-        )
         self.conflicts = ConflictRemediationCoordinator(remoteJanitor: remoteJanitor, logStore: logStore)
         self.powerAssertion = powerAssertion
         self.remoteJanitor = remoteJanitor
 
         // 装配需要引用 self 的闭包（全部存储属性已初始化之后才可捕获 self）。
-        // 安装器步骤日志接进应用日志（协议之外的具体实现能力，就地向下转型装配）
-        if let dmgInstaller = updateInstaller as? DMGUpdateInstaller {
-            dmgInstaller.stepLog = { [weak self] message in
-                self?.logStore.append(raw: message, level: .info)
-            }
-        }
         profileManager.attach(
             snapshot: { [weak self] id in self?.snapshots[id] },
             applySnapshot: { [weak self] snap in self?.snapshots[snap.profileId] = snap },
@@ -263,10 +219,6 @@ final class AppViewModel {
             },
             reconnect: { [weak self] profile in self?.connect(profile: profile) }
         )
-        updates.attach(
-            settings: { [weak self] in self?.settings ?? .defaults() },
-            postNewVersionNotice: { [weak self] info in self?.postUpdateNotice(info) }
-        )
         bootstrap()
     }
 
@@ -275,8 +227,7 @@ final class AppViewModel {
     static func live(
         logStore: LogStore? = nil,
         eventBus: SystemEventBus? = nil,
-        subscribeToSystemEvents: Bool = true,
-        enableUpdates: Bool = true
+        subscribeToSystemEvents: Bool = true
     ) -> AppViewModel {
         let sshFactory = FoundationSSHProcessFactory()
         return AppViewModel(
@@ -303,10 +254,8 @@ final class AppViewModel {
             trafficTotals: .live(),
             systemServices: CoreKitSystemServices(bus: eventBus, subscribeToBus: subscribeToSystemEvents),
             hostKeyTrust: HostKeyTrustService(),
-            updateChecker: enableUpdates ? GitHubReleaseUpdateChecker() : nil,
             powerAssertion: PowerAssertionService(),
-            remoteJanitor: SSHRemoteJanitor(factory: sshFactory),
-            updateInstaller: enableUpdates ? DMGUpdateInstaller() : nil
+            remoteJanitor: SSHRemoteJanitor(factory: sshFactory)
         )
     }
 
@@ -314,7 +263,6 @@ final class AppViewModel {
     private final class StartupLoad: @unchecked Sendable {
         private let queue = DispatchQueue(label: "dev.sunyun.ProxyBridge.bootstrap", qos: .userInitiated)
         struct Result {
-            let recovery: (message: String, restored: Bool)?
             let settings: AppSettings
             let settingsStatus: AppSettingsStore.LoadStatus
             let profiles: ProfileManager.LoadResult
@@ -323,8 +271,7 @@ final class AppViewModel {
 
         func start(settingsStore: AppSettingsStore, profiles: ProfileManager, completion: @escaping @MainActor @Sendable () -> Void) {
             queue.async { [self] in
-                loaded = Result(recovery: DMGUpdateInstaller.recoverInterruptedSwap(),
-                                settings: settingsStore.load(), settingsStatus: settingsStore.lastLoadStatus,
+                loaded = Result(settings: settingsStore.load(), settingsStatus: settingsStore.lastLoadStatus,
                                 profiles: profiles.loadDocumentFromDisk())
                 DispatchQueue.main.async { completion() }
             }
@@ -347,9 +294,6 @@ final class AppViewModel {
         guard !shutdownCompleted, let load = startupLoad else { return }
         startupLoad = nil
         guard let result = load.result() else { return }
-        if let recovery = result.recovery {
-            logStore.append(raw: recovery.message, level: recovery.restored ? .warning : .error)
-        }
         settings = result.settings
         L10n.apply(settings.language)
         switch result.settingsStatus {
@@ -415,10 +359,6 @@ final class AppViewModel {
         proxyDetector.startObservingSystemChanges()
         proxyDetector.detect()
 
-        // 更新检查：独立运行时延迟 3 秒启动；嵌入 BarKit 宿主时由宿主 AppUpdateManager 统一负责。
-        if !isEmbeddedInHost && settings.checkForUpdates {
-            updates.startAutomaticChecks()
-        }
     }
 
     private func wireServices() {
@@ -500,12 +440,11 @@ final class AppViewModel {
     }
 
     /// 网络路径恢复（Wi-Fi 重连/VPN 起来）：立即重扫本地代理 + 重建允许自动重连的隧道。
-    /// 代理常在联网后才可用——顺带补一次更新检查（此前失败是静默的）。
+    /// 代理常在联网后才可用，网络变化由宿主 AppUpdateManager 统一响应。
     private func handleNetworkRestored() {
         logStore.append(raw: "网络路径已恢复：重扫本地代理并重建允许自动重连的隧道", level: .info)
         proxyDetector.detect()
         tunnel.handleNetworkRestoration()
-        updates.checkAfterNetworkRestored()
     }
 
     /// 宿主模块收到系统休眠事件时转发：清理密码弹窗并通知隧道准备休眠。
@@ -592,17 +531,6 @@ final class AppViewModel {
     }
 
     func dismissHostKeyPrompt() { hostKeys.dismiss() }
-
-    // MARK: - 更新流（实现见 UpdateCoordinator）
-
-    /// 新版本的系统通知动作：开关与授权由系统服务处理，每版本一次的去重已由协调器完成。
-    private func postUpdateNotice(_ info: UpdateInfo) {
-        guard settings.showNotifications, let services = systemServices else { return }
-        let version = info.latestVersion
-        Task { @MainActor in
-            try? await services.postUpdateNotification(version: version)
-        }
-    }
 
     // MARK: - 防空闲休眠（P1）
 
@@ -1315,31 +1243,9 @@ final class AppViewModel {
 
     func refreshSystemStatus() {
         guard let services = systemServices else { return }
-        loginLaunchEnabled = services.loginState == .enabled || services.loginState == .requiresApproval
-        loginStatusDescription = services.loginState.description + (loginErrorMessage.map { "；" + $0 } ?? "")
         Task { @MainActor [weak self] in
             do { self?.notificationStatusDescription = try await services.notificationPermission(request: false).description }
             catch { self?.notificationStatusDescription = "无法读取通知授权：\(error.localizedDescription)" }
-        }
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        guard let services = systemServices, !changingLoginState else { return }
-        changingLoginState = true
-        loginErrorMessage = nil
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.changingLoginState = false; self.refreshSystemStatus() }
-            do {
-                try await services.setLoginEnabled(enabled)
-                let requested = services.loginState == .enabled || services.loginState == .requiresApproval
-                self.updateSettings { $0.launchAtLoginRequested = requested }
-                self.logStore.append(raw: services.loginState.description, level: .info)
-            } catch {
-                self.loginErrorMessage = "登录启动设置失败：\(error.localizedDescription)"
-                self.loginStatusDescription = self.loginErrorMessage!
-                self.logStore.append(raw: self.loginStatusDescription, level: .error)
-            }
         }
     }
 

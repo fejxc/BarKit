@@ -4,8 +4,6 @@ import OSLog
 /// 通用设置（通用设置 Tab 持久化的全部字段）。
 /// （界面语言枚举 AppLanguage 定义在 Presentation/L10n.swift。）
 struct AppSettings: Codable, Equatable {
-    /// 用户请求的登录启动偏好；界面以 SMAppService 实际状态为准。
-    var launchAtLoginRequested: Bool
     var showNotifications: Bool
     /// 远端健康检查周期（秒）。默认 60，避免过度探测。
     var remoteCheckIntervalSeconds: Int
@@ -13,8 +11,6 @@ struct AppSettings: Codable, Equatable {
     var localCheckIntervalSeconds: Int
     /// 复制日志时默认脱敏。
     var redactLogsOnCopy: Bool
-    /// 启动时检查 GitHub 上的新版本（只读公开 API，不上传任何数据）。
-    var checkForUpdates: Bool
     /// 有活跃连接时防止 Mac 空闲休眠（合盖仍会睡眠）。
     var keepAwakeWhileConnected: Bool
     /// 界面语言。
@@ -25,12 +21,10 @@ struct AppSettings: Codable, Equatable {
 
     static func defaults() -> AppSettings {
         AppSettings(
-            launchAtLoginRequested: false,
             showNotifications: true,
             remoteCheckIntervalSeconds: 60,
             localCheckIntervalSeconds: 30,
             redactLogsOnCopy: true,
-            checkForUpdates: true,
             keepAwakeWhileConnected: false,
             language: .system
         )
@@ -50,27 +44,23 @@ struct AppSettings: Codable, Equatable {
     // MARK: - 兼容解码：旧 settings.json 缺新字段时回退默认值，而不是整体判损坏
 
     private enum CodingKeys: String, CodingKey {
-        case launchAtLoginRequested, showNotifications, remoteCheckIntervalSeconds
-        case localCheckIntervalSeconds, redactLogsOnCopy, checkForUpdates
+        case showNotifications, remoteCheckIntervalSeconds
+        case localCheckIntervalSeconds, redactLogsOnCopy
         case keepAwakeWhileConnected, language
     }
 
     init(
-        launchAtLoginRequested: Bool,
         showNotifications: Bool,
         remoteCheckIntervalSeconds: Int,
         localCheckIntervalSeconds: Int,
         redactLogsOnCopy: Bool,
-        checkForUpdates: Bool = true,
         keepAwakeWhileConnected: Bool = false,
         language: AppLanguage = .system
     ) {
-        self.launchAtLoginRequested = launchAtLoginRequested
         self.showNotifications = showNotifications
         self.remoteCheckIntervalSeconds = remoteCheckIntervalSeconds
         self.localCheckIntervalSeconds = localCheckIntervalSeconds
         self.redactLogsOnCopy = redactLogsOnCopy
-        self.checkForUpdates = checkForUpdates
         self.keepAwakeWhileConnected = keepAwakeWhileConnected
         self.language = language
     }
@@ -78,12 +68,10 @@ struct AppSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Self.defaults()
-        launchAtLoginRequested = try c.decodeIfPresent(Bool.self, forKey: .launchAtLoginRequested) ?? d.launchAtLoginRequested
         showNotifications = try c.decodeIfPresent(Bool.self, forKey: .showNotifications) ?? d.showNotifications
         remoteCheckIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .remoteCheckIntervalSeconds) ?? d.remoteCheckIntervalSeconds
         localCheckIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .localCheckIntervalSeconds) ?? d.localCheckIntervalSeconds
         redactLogsOnCopy = try c.decodeIfPresent(Bool.self, forKey: .redactLogsOnCopy) ?? d.redactLogsOnCopy
-        checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? d.checkForUpdates
         keepAwakeWhileConnected = try c.decodeIfPresent(Bool.self, forKey: .keepAwakeWhileConnected) ?? d.keepAwakeWhileConnected
         // language 用容错解码：新版本新增语言后由旧版本降级读取时，未知枚举值
         // 不应判废整份设置（其余 7 项偏好跟着重置）；回落系统语言即可
