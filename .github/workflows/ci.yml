@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 jobs:
   build-and-test:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -16,7 +16,7 @@ jobs:
         run: swift --version
 
       - name: Run unit tests
-        run: swift test
+        run: swift test --disable-sandbox
 
       - name: Build app bundle
         run: bash scripts/build_app.sh

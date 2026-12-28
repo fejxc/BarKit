@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-and-release:
     name: Build Universal DMG & Publish Release
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -73,7 +73,7 @@ jobs:
   sync-homebrew-tap:
     name: Sync Homebrew Tap (Optional)
     needs: build-and-release
-    runs-on: macos-14
+    runs-on: macos-latest
     if: ${{ github.event_name == 'push' }}
 
     steps:
