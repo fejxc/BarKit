@@ -1,0 +1,119 @@
+# BarKit
+
+把个人维护的 3 个 macOS 菜单栏工具合并成的模块化、可扩展原生应用：**一个菜单栏图标、一套配置与日志体系、一条发布链路**。
+
+新增小功能时只需新建一个独立 SPM Target 实现 `ToolModule` 协议并注册到宿主，无需改动宿主壳代码。
+
+## 特性
+
+- **单一菜单栏图标**：`MenuBarExtra(.window)`，状态按已启用模块的最高健康等级聚合（`error > warning > checking > running > idle`），悬停 Tooltip 显示每个模块的一行摘要。
+- **380pt Popover**：顶部为「总览 + 各已启用模块」分段切换条与设置齿轮（`⌘,`）；总览页以卡片形式展示各模块关键状态与快捷操作。
+- **统一的宿主设置**：模块开关、登录启动（`SMAppService`）、启动时自动检查更新，以及 GitHub Releases 更新（下载后校验 SHA-256 与代码签名再替换）。
+- **模块边界清晰**：各功能模块彼此零直接依赖，只依赖 `CoreKit` 与 `ModuleAPI`；跨模块联动通过 `CoreKit.SystemEventBus` 广播/订阅；关闭模块立即停止其后台任务与子进程并隐藏 UI。
+- **零第三方依赖**：纯 Swift 5.10+ / SwiftUI + AppKit，macOS 14+，仅需 Xcode Command Line Tools 即可 `swift build` / `swift test`，不引入 `.xcodeproj`。
+
+## 内置模块
+
+| 模块 | Target | 能力 |
+| --- | --- | --- |
+| NetSwitch | `NetSwitchModule` | 按家庭旁路由 IP + MAC 自动切换 macOS 网络位置，后台探测、主线程应用结果，切换成功后广播 `.locationChanged` |
+| frpBar | `FrpBarModule` | 托管 `frpc` 客户端与隧道状态轮询，TOML 可视化编辑与独立编辑窗口 |
+| ProxyBridge | `ProxyBridgeModule` | SSH 反向代理桥接：服务器管理、静态转发 / 动态 SOCKS5、流量统计、健康检查；监听位置切换 / 网络恢复 / 唤醒并重扫本地代理、重验活跃隧道 |
+
+## 安装
+
+### 方式一：Release DMG（推荐）
+
+下载 [GitHub Releases](https://github.com/fejxc/BarKit/releases) 中的 `BarKit-<version>-universal.dmg`（Apple Silicon + Intel），双击挂载后将 `BarKit.app` 拖入 `/Applications`。安装包使用本地自签证书 `BarKit Local Signing` 签名。
+
+### 方式二：从源码安装到 `/Applications`
+
+```bash
+git clone https://github.com/fejxc/BarKit.git
+cd BarKit
+bash scripts/install_app.sh
+```
+
+`install_app.sh` 会执行 release 构建、停止运行中的实例、安装到 `/Applications/BarKit.app`、移除 quarantine 属性并启动。
+
+## 开发与构建
+
+```bash
+cd BarKit
+
+# 单元测试（Swift Testing，168 个用例）
+swift test --disable-sandbox        # 本机 sandbox-exec 不可用时需附 --disable-sandbox
+
+# 构建 build/BarKit.app（优先 BarKit Local Signing，不存在则 ad-hoc）
+bash scripts/build_app.sh
+
+# 校验签名
+codesign --verify --deep --strict build/BarKit.app
+
+# 创建本地稳定签名证书（幂等，避免 Keychain 每次构建弹授权框）
+bash scripts/make_codesign_cert.sh
+
+# 构建 Universal DMG 与 SHA-256 校验文件
+bash scripts/build_dmg.sh 1.0.0
+```
+
+> `--disable-sandbox` 仅为适应本机 SwiftPM 沙箱限制；GitHub Actions 上的工作流同样带该参数以保持一致。
+
+## 工程结构
+
+```text
+Package.swift
+Sources/
+  CoreKit/                  # 单实例锁、SystemEventBus、配置/Keychain/日志、登录项、更新检查、脱敏
+  ModuleAPI/                # ToolModule 协议、ModuleHealth、CoreContext
+  BarKitApp/                # @main 入口、ModuleRegistry、PopoverRootView、SettingsWindowView
+  Modules/
+    _TemplateModule/        # 最小模块模板（不编入宿主）
+    NetSwitchModule/
+    FrpBarModule/
+    ProxyBridgeModule/
+Tests/BarKitTests/          # CoreKit / 各模块 / ProxyBridge 迁移测试
+Resources/AppIcon.icns      # 应用图标（可由 scripts/generate_icon.swift 重新生成）
+scripts/                    # 构建、签名、安装、DMG、Homebrew Tap 同步脚本
+.github/workflows/          # ci.yml（测试 + 构建）与 release.yml（Universal DMG + Release）
+```
+
+### 核心基础设施（CoreKit）
+
+- `SingleInstanceGuard`：`open(O_CREAT) + flock` 单实例锁，锁文件 `~/Library/Caches/dev.sunyun.barkit.single.lock`。
+- `SystemEventBus`：封装 `NWPathMonitor` 与 `NSWorkspace` 休眠/唤醒，广播 `.sleep`、`.wake`、`.networkRestored`、`.networkPathChanged(_)`、`.locationChanged(String)`。
+- `ModuleConfigStore`：原子写入 JSON，配置落在 `~/Library/Application Support/BarKit/modules/<module_id>.json`，缺字段兼容。
+- `KeychainStore`：通用 Keychain upsert，兼容旧 service 名称。
+- `LogStore` + `LogRedaction`：分模块日志写入 `~/Library/Logs/BarKit/<module_id>.log`，内存环形缓冲 + 磁盘审计副本，敏感信息先脱敏。
+- `LoginItemService`：基于 `SMAppService` 的统一登录项管理。
+- `AppUpdater`：查询 `fejxc/BarKit` 最新 Release，校验 SHA-256 与签名后替换应用。
+
+## 数据与旧配置迁移
+
+| 项目 | 路径 / 来源 |
+| --- | --- |
+| 应用标识 | `dev.sunyun.barkit` |
+| 模块配置 | `~/Library/Application Support/BarKit/modules/<module_id>.json` |
+| ProxyBridge 服务器与流量数据 | `~/Library/Application Support/BarKit/modules/proxybridge/` |
+| 日志 | `~/Library/Logs/BarKit/` |
+| 单实例锁 | `~/Library/Caches/dev.sunyun.barkit.single.lock` |
+| 本地签名证书 | `BarKit Local Signing` |
+
+首次启动时自动无损迁移旧配置（不删除旧目录/旧数据）：
+
+- NetSwitch：`UserDefaults(suiteName: "com.user.netswitch")` 的 `"com.user.netswitch.config"` → `netswitch.json`
+- frpBar：`UserDefaults(suiteName: "com.sunyun.frpbar")` 的 `frpc` 二进制与 TOML 路径 → `frpbar.json`
+- ProxyBridge：`~/Library/Application Support/ProxyBridge/` → `~/Library/Application Support/BarKit/modules/proxybridge/`；Keychain 兼容旧 service 名称读取已保存的上游代理密码
+
+## 新增模块
+
+1. 复制 `Sources/Modules/_TemplateModule` 为新 Target 目录，只 import `CoreKit` 与 `ModuleAPI`。
+2. 实现 `@MainActor protocol ToolModule`：提供 `id`、`displayName`、`symbolName`、`health`、`statusSummary`，在 `start(context:)` 启动后台任务并订阅 `context.eventBus`，在 `stop()` 彻底清理，并实现总览卡片、面板与设置视图。
+3. 在 `Package.swift` 添加 `.target` 并挂入 `BarKitApp` 与 `BarKitTests`；在 `ModuleRegistry.defaultModuleFactories()` 注册工厂闭包。
+4. 通过 `context.eventBus.publish(.locationChanged(...))` 与其他模块联动，不要直接引用其他模块类型。
+
+## 发布链路
+
+- 推送 `vX.Y.Z` 标签会触发 `.github/workflows/release.yml`：跑单测 → 构建 Universal DMG 与 SHA-256 → 创建 GitHub Release；如配置 `HOMEBREW_TAP_TOKEN` 会同步 `fejxc/homebrew-tap`。
+- 也可本地发布：`bash scripts/build_dmg.sh <version>`，上传产物后运行 `bash scripts/sync_tap.sh v<version>`。
+- `.github/workflows/ci.yml` 在推送 `master` 与 PR 时执行 `swift test --disable-sandbox`、`build_app.sh` 与签名校验。
