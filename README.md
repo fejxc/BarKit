@@ -82,7 +82,8 @@ scripts/                    # 构建、签名、安装、DMG、Homebrew Tap 同�
 
 - `SingleInstanceGuard`：`open(O_CREAT) + flock` 单实例锁，锁文件 `~/Library/Caches/dev.sunyun.barkit.single.lock`。
 - `SystemEventBus`：封装 `NWPathMonitor` 与 `NSWorkspace` 休眠/唤醒，广播 `.sleep`、`.wake`、`.networkRestored`、`.networkPathChanged(_)`、`.locationChanged(String)`。
-- `ModuleConfigStore`：原子写入 JSON，配置落在 `~/Library/Application Support/BarKit/modules/<module_id>.json`，缺字段兼容。
+- `ModuleConfigStore`：原子写入 JSON，写前自动备份 `<module_id>.json.bak` 并支持失败回滚；自动标注 `_schemaVersion`，拒绝解码更高版本配置；配置落在 `~/Library/Application Support/BarKit/modules/<module_id>.json`，缺字段兼容。
+- `ProcessRunLimit`：为 `networksetup` / `curl` / `codesign` / `frpc` 等外部命令提供有界等待，超时终止子进程，避免异常命令永久挂起。
 - `KeychainStore`：通用 Keychain upsert，兼容旧 service 名称。
 - `LogStore` + `LogRedaction`：分模块日志写入 `~/Library/Logs/BarKit/<module_id>.log`，内存环形缓冲 + 磁盘审计副本，敏感信息先脱敏。
 - `LoginItemService`：基于 `SMAppService` 的统一登录项管理。
@@ -103,7 +104,7 @@ scripts/                    # 构建、签名、安装、DMG、Homebrew Tap 同�
 
 - NetSwitch：`UserDefaults(suiteName: "com.user.netswitch")` 的 `"com.user.netswitch.config"` → `netswitch.json`
 - frpBar：`UserDefaults(suiteName: "com.sunyun.frpbar")` 的 `frpc` 二进制与 TOML 路径 → `frpbar.json`
-- ProxyBridge：`~/Library/Application Support/ProxyBridge/` → `~/Library/Application Support/BarKit/modules/proxybridge/`；Keychain 兼容旧 service 名称读取已保存的上游代理密码
+- ProxyBridge：`~/Library/Application Support/ProxyBridge/` → `~/Library/Application Support/BarKit/modules/proxybridge/`（幂等标记 + 断点续传 + 失败回滚 + 子目录递归，不删旧目录）；Keychain 兼容旧 service 名称读取已保存的上游代理密码
 
 ## 新增模块
 

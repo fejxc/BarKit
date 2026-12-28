@@ -1,3 +1,4 @@
+import CoreKit
 import Foundation
 
 enum FrpProcessError: LocalizedError {
@@ -292,7 +293,7 @@ final class FrpProcessManager: ObservableObject {
         child.standardError = pipe
         child.standardInput = FileHandle.nullDevice
         guard (try? child.run()) != nil else { return (126, "无法启动 \(launchPath)") }
-        child.waitUntilExit()
+        _ = ProcessRunLimit.wait(child, timeout: 10)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return (child.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }

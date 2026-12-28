@@ -239,7 +239,7 @@ public final class BarKitDMGInstaller: AppUpdateInstalling {
         codesign.standardOutput = Pipe()
         codesign.standardError = Pipe()
         do { try codesign.run() } catch { return false }
-        codesign.waitUntilExit()
+        guard ProcessRunLimit.wait(codesign, timeout: 10) else { return false }
         return codesign.terminationStatus == 0
     }
 

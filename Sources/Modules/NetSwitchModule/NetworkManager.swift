@@ -1,3 +1,4 @@
+import CoreKit
 import Foundation
 import Darwin
 
@@ -14,7 +15,7 @@ public enum NetSwitchShell {
         do {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
+            _ = ProcessRunLimit.wait(proc, timeout: 10)
             let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return (proc.terminationStatus, output)
         } catch {

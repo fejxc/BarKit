@@ -56,16 +56,26 @@ final class ProxyBridgeModuleTests {
         try Data("ignore".utf8).write(to: legacy.appendingPathComponent("nested/deep.json"))
 
         let copied = ProxyBridgeDataMigrator.migrateIfNeeded(from: legacy, to: target)
-        #expect(copied.count == 2, Comment(rawValue: "仅复制顶层数据文件，不递归无关目录"))
+        #expect(copied.count == 3, Comment(rawValue: "递归复制旧目录全部普通文件"))
         #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("profiles.json").path))
         #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("settings.json").path))
+        #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("nested/deep.json").path))
+        #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent(ProxyBridgeDataMigrator.markerFileName).path))
         #expect(FileManager.default.fileExists(atPath: legacy.appendingPathComponent("profiles.json").path),
                 Comment(rawValue: "旧目录保留，绝不删除"))
 
-        // 目标非空时不得重复覆盖
+        // 迁移标记存在时不得重复覆盖
         try Data("custom".utf8).write(to: target.appendingPathComponent("profiles.json"))
         #expect(ProxyBridgeDataMigrator.migrateIfNeeded(from: legacy, to: target).isEmpty)
         #expect(try String(contentsOf: target.appendingPathComponent("profiles.json")) == "custom")
+
+        // 断点续传：目标非空但无标记时补齐缺失文件，不覆盖已有文件
+        try FileManager.default.removeItem(at: target.appendingPathComponent(ProxyBridgeDataMigrator.markerFileName))
+        try FileManager.default.removeItem(at: target.appendingPathComponent("settings.json"))
+        let resumed = ProxyBridgeDataMigrator.migrateIfNeeded(from: legacy, to: target)
+        #expect(resumed.count == 1)
+        #expect(try String(contentsOf: target.appendingPathComponent("profiles.json")) == "custom")
+        #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("settings.json").path))
     }
 
     @Test("Keychain 兼容旧 service 名称读取上游代理密码")

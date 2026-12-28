@@ -1,3 +1,4 @@
+import CoreKit
 import Foundation
 
 // MARK: - 代理出口 IP 指纹（节点切换检测）
@@ -128,7 +129,7 @@ final class CurlEgressIPProbe: EgressIPProbing, DirectEgressIPProbing {
         cancellationBox?.set(process)
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         _ = errPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        _ = ProcessRunLimit.wait(process, timeout: 8)
         cancellationBox?.set(Process())
         guard process.terminationStatus == 0 else { return "" }
         return String(decoding: outData, as: UTF8.self)

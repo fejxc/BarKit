@@ -168,6 +168,36 @@ struct CoreKitTests {
         #expect(ctx.cancellationScope(for: "alpha") === scope1)
     }
 
+    @Test("配置 schema 版本、写前备份与回滚")
+    func configSchemaBackupAndRollback() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("barkit-schema-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ModuleConfigStore(moduleID: "demo", directoryURL: dir)
+
+        try store.writeJSON(["name": "v1"])
+        #expect(store.schemaVersion == ModuleConfigStore.currentSchemaVersion)
+        try store.writeJSON(["name": "v2"])
+        #expect(store.readJSON()?["name"] as? String == "v2")
+        #expect(store.restoreBackup())
+        #expect(store.readJSON()?["name"] as? String == "v1")
+
+        // 高于当前版本的配置拒绝降级解码，避免新旧版本互相损坏
+        let future = "{\"name\":\"future\",\"_schemaVersion\":\(ModuleConfigStore.currentSchemaVersion + 5)}"
+        try Data(future.utf8).write(to: store.fileURL, options: .atomic)
+        #expect(store.load(PartialConfig.self, default: PartialConfig(name: "fallback", enabled: false)).name == "fallback")
+    }
+
+    @Test("子进程等待具备超时保护")
+    func processRunLimitTerminatesHangingChild() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        proc.arguments = ["30"]
+        guard (try? proc.run()) != nil else { return }
+        #expect(!ProcessRunLimit.wait(proc, timeout: 0.2))
+        #expect(!proc.isRunning)
+    }
+
     @Test("模块取消域统一取消任务并执行清理闭包")
     func cancellationScopeCancelsRegisteredWork() async {
         let scope = ModuleCancellationScope()

@@ -1,3 +1,4 @@
+import CoreKit
 import Foundation
 
 // MARK: - 探测结论（02-TECHNICAL-DESIGN §4.2）
@@ -195,7 +196,7 @@ final class CurlProxyProbe: ProxyProbeExecuting {
         cancellationBox?.set(process)
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        _ = ProcessRunLimit.wait(process, timeout: 8)
         cancellationBox?.set(Process()) // 失效旧引用，防止取消时误杀无关进程
 
         return parse(
