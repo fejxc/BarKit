@@ -4,7 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP="build/BarKit.app"
-VERSION="${BAR_KIT_VERSION:-1.0.0}"
+if [ -n "${BAR_KIT_VERSION:-}" ]; then
+  VERSION="$BAR_KIT_VERSION"
+elif TAG="$(git describe --tags --abbrev=0 2>/dev/null)" && [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  VERSION="${BASH_REMATCH[1]}"
+else
+  VERSION="1.0.0"
+fi
 BUILD_NUMBER="${BAR_KIT_BUILD_NUMBER:-1}"
 TARGET="${1:-$(uname -m)-apple-macos14.0}"
 
