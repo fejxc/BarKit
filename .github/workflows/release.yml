@@ -73,7 +73,7 @@ jobs:
   sync-homebrew-tap:
     name: Sync Homebrew Tap (Optional)
     needs: build-and-release
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     if: ${{ github.event_name == 'push' }}
 
     steps:
