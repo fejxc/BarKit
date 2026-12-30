@@ -80,7 +80,7 @@ public struct ModuleConfigStore: Sendable {
         let fm = FileManager.default
         guard fm.fileExists(atPath: backupURL.path) else { return false }
         do {
-            try fm.replaceItemAt(fileURL, withItemAt: backupURL)
+            _ = try fm.replaceItemAt(fileURL, withItemAt: backupURL)
             return true
         } catch {
             return false
@@ -124,7 +124,7 @@ public struct ModuleConfigStore: Sendable {
         do {
             try data.write(to: fileURL, options: .atomic)
         } catch {
-            if backedUp { try? fm.replaceItemAt(fileURL, withItemAt: backupURL) }
+            if backedUp { _ = try? fm.replaceItemAt(fileURL, withItemAt: backupURL) }
             throw error
         }
     }
