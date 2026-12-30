@@ -79,7 +79,6 @@ jobs:
         with:
           name: macos-gate-started
           path: .gate-marker
-          if-no-files-found: ignore
 
       - name: Evaluate macOS Gate
         env:
