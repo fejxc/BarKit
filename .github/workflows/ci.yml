@@ -38,7 +38,19 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     needs: static-gate
+    # 平台 runner 排队失败不应误报为代码失败；真实执行失败由 ci-summary 判定
+    continue-on-error: true
     steps:
+      - name: Record gate execution marker
+        run: echo started > macos-gate-started.txt
+
+      - name: Upload execution marker
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-gate-started
+          path: macos-gate-started.txt
+          retention-days: 1
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -47,3 +59,41 @@ jobs:
 
       - name: Run unified verification gate
         run: bash scripts/verify.sh
+
+  ci-summary:
+    name: CI Summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [static-gate, build-and-test]
+    if: always()
+    steps:
+      - name: Check static gate
+        if: needs.static-gate.result != 'success'
+        run: |
+          echo "::error::Static Gate 未通过（${{ needs.static-gate.result }}）" >&2
+          exit 1
+
+      - name: Download macOS execution marker
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-gate-started
+          path: .gate-marker
+          if-no-files-found: ignore
+
+      - name: Evaluate macOS Gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CONCLUSION="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --jq '.jobs[] | select(.name == "macOS Gate (test + build + codesign)") | .conclusion' | head -n 1)"
+          echo "macOS Gate conclusion: ${CONCLUSION:-unknown}"
+          if [ "$CONCLUSION" = "success" ]; then
+            echo "✅ CI 全部通过（Static Gate + macOS Gate）"
+            exit 0
+          fi
+          if [ -f .gate-marker/macos-gate-started.txt ]; then
+            echo "::error::macOS Gate 已启动但验证失败，请检查测试/构建/签名输出" >&2
+            exit 1
+          fi
+          echo "::warning::macOS 托管 runner 排队超时未获取（平台容量不足），非代码失败；Static Gate 已通过，本地 verify.sh + pre-push hook 仍为强制门禁。"

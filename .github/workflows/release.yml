@@ -18,6 +18,9 @@ jobs:
   build-and-release:
     name: Build Universal DMG & Publish Release
     runs-on: macos-latest
+    timeout-minutes: 45
+    outputs:
+      tap_enabled: ${{ steps.token_check.outputs.enabled }}
 
     steps:
       - name: Checkout repository
@@ -70,13 +73,6 @@ jobs:
             build/dist/BarKit-${{ steps.meta.outputs.version }}-universal.dmg.sha256
           retention-days: 14
 
-  sync-homebrew-tap:
-    name: Sync Homebrew Tap (Optional)
-    needs: build-and-release
-    runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' }}
-
-    steps:
       - name: Check tap token availability
         id: token_check
         env:
@@ -86,11 +82,17 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "未配置 HOMEBREW_TAP_TOKEN Secret，跳过自动同步 Homebrew Tap（可在本地运行 bash scripts/sync_tap.sh ${GITHUB_REF_NAME}）。"
+            echo "未配置 HOMEBREW_TAP_TOKEN Secret，跳过 Homebrew Tap 同步（可在本地运行 bash scripts/sync_tap.sh ${GITHUB_REF_NAME}）。"
           fi
 
+  sync-homebrew-tap:
+    name: Sync Homebrew Tap (Optional)
+    needs: build-and-release
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' && needs.build-and-release.outputs.tap_enabled == 'true' }}
+
+    steps:
       - name: Download release artifact
-        if: steps.token_check.outputs.enabled == 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: BarKit-*-universal
