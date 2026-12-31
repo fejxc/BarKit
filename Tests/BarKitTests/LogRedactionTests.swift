@@ -97,6 +97,26 @@ final class LogRedactionTests {
         #expect(!(out.contains("abcdef123456")))
     }
 
+    @Test func testKVAndPrefixedTokensMasked() {
+        #expect(LogRedaction.redact("api_key=\"abcdef1234567890\" ok", options: .tokens) == "api_key=[凭据]\" ok")
+        #expect(LogRedaction.redact("password: supersecret123", options: .tokens) == "password=[凭据]")
+        #expect(LogRedaction.redact("use sk-abcdefghijklmnop1234 here", options: .tokens) == "use [凭据] here")
+        #expect(LogRedaction.redact("token=0123456789abcdef0123456789abcdef", options: .tokens) == "token=[凭据]")
+        #expect(LogRedaction.redact("hash d41d8cd98f00b204e9800998ecf8427e end", options: .tokens) == "hash [十六进制串] end")
+        // 非敏感词 / 非凭据形态不误伤
+        #expect(LogRedaction.redact("monkey=abcdef1234567890", options: .tokens) == "monkey=abcdef1234567890")
+        #expect(LogRedaction.redact("tokens: abcdef1234567890", options: .tokens) == "tokens: abcdef1234567890")
+    }
+
+    @Test func testKeyPathVariantsAndSSHKeyOptionGating() {
+        #expect(LogRedaction.redact("path /Users/a/.ssh/key.pem", options: .keyPaths) == "path [密钥路径]")
+        #expect(LogRedaction.redact("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ", options: .tokens) == "[公钥内容]")
+        #expect(
+            LogRedaction.redact("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ", options: .keyPaths) == "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ",
+            Comment(rawValue: "公钥脱敏属于 tokens 选项")
+        )
+    }
+
     @Test func testSanitizeForStorageMasksIdentityAndCredentials() {
         let stored = LogRedaction.sanitizeForStorage(
             "ssh -i /Users/bob/.ssh/id_ed25519 sunyun@10.11.154.192 10.11.154.193 Bearer abcdef1234567890 \u{1B}[31merr\u{1B}[0m"

@@ -30,10 +30,17 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
     public typealias LinkProbe = (String) -> (isActive: Bool, ip: String?)
     private let run: Runner
     private let linkProbe: LinkProbe
+    /// 只读查询优先走 preferences.plist（零 fork）；nil 表示仅使用 networksetup。
+    private let configSource: NetSwitchSystemConfigSource?
 
-    public init(runner: @escaping Runner = NetSwitchShell.run, linkProbe: LinkProbe? = nil) {
+    public init(
+        runner: @escaping Runner = NetSwitchShell.run,
+        linkProbe: LinkProbe? = nil,
+        configSource: NetSwitchSystemConfigSource? = NetSwitchSystemConfigReader.shared
+    ) {
         self.run = runner
         self.linkProbe = linkProbe ?? { NetSwitchNetworkManager.realLinkProbe(interface: $0) }
+        self.configSource = configSource
     }
 
     static func realLinkProbe(interface: String) -> (isActive: Bool, ip: String?) {
@@ -72,6 +79,9 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
     }
 
     func listLocations() -> [String] {
+        if let cached = configSource?.read(), !cached.locations.isEmpty {
+            return cached.locations
+        }
         let res = run("/usr/sbin/networksetup", ["-listlocations"])
         guard res.status == 0 else { return [] }
         return res.output
@@ -81,13 +91,18 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
     }
 
     func getCurrentLocation() -> String {
+        if let cached = configSource?.read(), cached.currentLocation != "Unknown" {
+            return cached.currentLocation
+        }
         let res = run("/usr/sbin/networksetup", ["-getcurrentlocation"])
         return res.status == 0 ? res.output : "Unknown"
     }
 
     @discardableResult
     func switchLocation(to location: String) -> Bool {
-        run("/usr/sbin/networksetup", ["-switchtolocation", location]).status == 0
+        let ok = run("/usr/sbin/networksetup", ["-switchtolocation", location]).status == 0
+        if ok { configSource?.invalidate() }
+        return ok
     }
 
     func applyHomeManualConfig(_ config: NetSwitchConfig) -> (success: Bool, message: String) {
@@ -120,6 +135,7 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
         }
 
         let manualRes = run("/usr/sbin/networksetup", ["-setmanual", config.wifiServiceName, ip, mask, gw])
+        configSource?.invalidate()
         guard manualRes.status == 0 else {
             if originalLocation != config.homeLocation { switchLocation(to: originalLocation) }
             return (false, "设置手动 IP 失败：\(manualRes.output)")
@@ -127,6 +143,7 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
 
         let dnsArgs = ["-setdnsservers", config.wifiServiceName] + (dnsTokens.isEmpty ? ["Empty"] : dnsTokens)
         let dnsRes = run("/usr/sbin/networksetup", dnsArgs)
+        configSource?.invalidate()
         guard dnsRes.status == 0 else {
             if originalLocation != config.homeLocation { switchLocation(to: originalLocation) }
             return (false, "设置 DNS 失败：\(dnsRes.output)")
@@ -158,6 +175,13 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
             snap.ipAddress = ip
         } else {
             snap.ipAddress = snap.isActive ? "正在获取…" : "未连接"
+        }
+
+        if let service = configSource?.read()?.service(named: serviceName) {
+            snap.isManual = service.isManual
+            snap.router = service.router
+            snap.dns = service.dns
+            return snap
         }
 
         let infoRes = run("/usr/sbin/networksetup", ["-getinfo", serviceName])

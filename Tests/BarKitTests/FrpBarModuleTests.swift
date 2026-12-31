@@ -57,6 +57,16 @@ struct FrpBarModuleTests {
         }
     }
 
+    @Test("面板可见轮询：健康稳态退避到 4s，异常或变化时保持 2s")
+    func visiblePollingBackoff() {
+        #expect(FrpMonitor.visiblePollInterval(state: .runningOK, stablePolls: 0) == 2.0)
+        #expect(FrpMonitor.visiblePollInterval(state: .runningOK, stablePolls: 1) == 2.0)
+        #expect(FrpMonitor.visiblePollInterval(state: .runningOK, stablePolls: 2) == 4.0)
+        #expect(FrpMonitor.visiblePollInterval(state: .runningWithError, stablePolls: 5) == 2.0)
+        #expect(FrpMonitor.visiblePollInterval(state: .starting, stablePolls: 5) == 2.0)
+        #expect(FrpMonitor.visiblePollInterval(state: .serverUnreachable, stablePolls: 5) == 2.0)
+    }
+
     @Test("模块启停订阅系统事件并在 stop 时处理 frpc 退出")
     func lifecycleAndSystemEvents() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-frp-\(UUID().uuidString)", isDirectory: true)

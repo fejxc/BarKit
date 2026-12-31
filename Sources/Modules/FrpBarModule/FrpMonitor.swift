@@ -106,6 +106,7 @@ final class FrpMonitor: ObservableObject {
     private var isPanelVisible = false
     private var isSystemSleeping = false
     private var inFlight = false
+    private var stablePollCount = 0
     private var lastDetection: Date?
     private var cachedRunning: RunningFrpc?
     private var client: FrpAdminClient?
@@ -121,7 +122,10 @@ final class FrpMonitor: ObservableObject {
         let modified: Date?
     }
 
-    private static let visiblePollInterval: TimeInterval = 2.0
+    private static let visibleFastInterval: TimeInterval = 2.0
+    /// 面板可见但连续无变化时的稳态间隔：降低常驻唤醒与管理接口请求频率。
+    private static let visibleSteadyInterval: TimeInterval = 4.0
+    private static let visibleSteadyThreshold = 2
     private static let backgroundHealthyInterval: TimeInterval = 30.0
     private static let backgroundStoppedInterval: TimeInterval = 60.0
     private static let backgroundDegradedInterval: TimeInterval = 15.0
@@ -170,6 +174,7 @@ final class FrpMonitor: ObservableObject {
     func refreshFromSystemEvent() {
         isSystemSleeping = false
         lastDetection = nil
+        stablePollCount = 0
         reschedulePolling()
         Task { await refresh() }
     }
@@ -187,6 +192,7 @@ final class FrpMonitor: ObservableObject {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
         if visible {
+            stablePollCount = 0
             if let lastRefreshDate, lastUpdate != lastRefreshDate {
                 lastUpdate = lastRefreshDate
             }
@@ -197,10 +203,21 @@ final class FrpMonitor: ObservableObject {
         }
     }
 
+    /// 面板可见时的轮询间隔：健康且连续无变化时退避到稳态间隔，其余情况保持快速刷新。
+    nonisolated static func visiblePollInterval(state: OverallState, stablePolls: Int) -> TimeInterval {
+        if state == .runningOK, stablePolls >= visibleSteadyThreshold {
+            return visibleSteadyInterval
+        }
+        return visibleFastInterval
+    }
+
     private func desiredPollInterval() -> TimeInterval? {
         guard !isSystemSleeping, let config else { return nil }
-        if isPanelVisible || state == .starting {
-            return Self.visiblePollInterval
+        if isPanelVisible {
+            return Self.visiblePollInterval(state: state, stablePolls: stablePollCount)
+        }
+        if state == .starting {
+            return Self.visibleFastInterval
         }
         // 后台托管运行且无管理接口时，进程退出由 onManagedExit 事件驱动，彻底停表（0 后台唤醒）。
         if state == .runningNoAdmin, config.adminAPI == nil, processes.isManagedRunning {
@@ -353,17 +370,22 @@ final class FrpMonitor: ObservableObject {
                 : (statuses == nil ? 15 : 30)
             runningNow = await detect(config: config, force: false, maxAge: maxAge)
         }
-        if running != runningNow { running = runningNow }
+        var changed = false
+        if running != runningNow {
+            running = runningNow
+            changed = true
+        }
 
         let now = Date()
         lastRefreshDate = now
         if isPanelVisible {
             lastUpdate = now
             if managedNow {
-                await refreshLastLogLineIfChanged(for: config)
+                if await refreshLastLogLineIfChanged(for: config) { changed = true }
             } else if lastLogLine != nil {
                 lastLogLine = nil
                 lastLogStamp = nil
+                changed = true
             }
         }
 
@@ -396,29 +418,35 @@ final class FrpMonitor: ObservableObject {
             newState = .starting
         }
 
-        if adminError != newAdminError { adminError = newAdminError }
-        if proxies != newProxies { proxies = newProxies }
-        if state != newState { state = newState }
+        if adminError != newAdminError { adminError = newAdminError; changed = true }
+        if proxies != newProxies { proxies = newProxies; changed = true }
+        if state != newState { state = newState; changed = true }
+
+        // 连续无变化时逐步放宽可见面板的轮询间隔；任何变化立即回到快速刷新。
+        if changed {
+            stablePollCount = 0
+        } else if stablePollCount < Self.visibleSteadyThreshold {
+            stablePollCount += 1
+        }
         reschedulePolling()
     }
 
-    private func refreshLastLogLineIfChanged(for config: FrpConfig) async {
+    /// 返回日志行是否发生变化（仅 stat 有变化时才异步读取文件尾部）。
+    @discardableResult
+    private func refreshLastLogLineIfChanged(for config: FrpConfig) async -> Bool {
         let url = FrpProcessManager.logFileURL(for: config)
-        let previousStamp = lastLogStamp
-        let result = await Task.detached(priority: .utility) { () -> (LogFileStamp, String?)? in
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let size = attrs?[.size] as? UInt64 ?? 0
-            let modified = attrs?[.modificationDate] as? Date
-            let stamp = LogFileStamp(path: url.path, size: size, modified: modified)
-            guard stamp != previousStamp else { return nil }
-            let line = size > 0 ? Self.readLastLogLine(from: url, fileSize: size) : nil
-            return (stamp, line)
-        }.value
-        guard let (stamp, line) = result else { return }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = attrs?[.size] as? UInt64 ?? 0
+        let modified = attrs?[.modificationDate] as? Date
+        let stamp = LogFileStamp(path: url.path, size: size, modified: modified)
+        guard stamp != lastLogStamp else { return false }
+        let line = size > 0
+            ? await Task.detached(priority: .utility) { Self.readLastLogLine(from: url, fileSize: size) }.value
+            : nil
         lastLogStamp = stamp
-        if lastLogLine != line {
-            lastLogLine = line
-        }
+        guard lastLogLine != line else { return false }
+        lastLogLine = line
+        return true
     }
 
     private func detect(config: FrpConfig, force: Bool, maxAge: TimeInterval) async -> RunningFrpc? {
