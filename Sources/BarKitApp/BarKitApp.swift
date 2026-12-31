@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             didStopModules = true
             AppEnvironment.shared.registry.stopAllEnabledImmediately()
         }
+        LogStore.shared.flush()
         SingleInstanceGuard.release()
     }
 }

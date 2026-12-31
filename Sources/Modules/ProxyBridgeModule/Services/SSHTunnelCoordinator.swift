@@ -249,6 +249,7 @@ final class SSHTunnelCoordinator: TunnelService {
             scheduleForceKill(handle)
         }
         session.handle = nil
+        if let profile = session.profile { SSHMultiplexControl.removeSocket(for: profile) }
     }
 
     // MARK: - 连接序列
@@ -659,12 +660,19 @@ final class SSHTunnelCoordinator: TunnelService {
         session.phase = .connecting
         onEvent?(.snapshot(connecting))
 
-        let args = SSHCommandBuilder.arguments(
+        // 隧道 ssh 作为 ControlMaster 监听控制套接字；远端一次性探测复用该连接，
+        // 不再每分钟重新做 TCP/SSH 握手与认证（复用参数须位于 destination 之前）。
+        // 环境不支持（路径不可 bind 等）时退回普通 ssh，绝不影响建连。
+        let multiplexReady = SSHMultiplexControl.prepare(for: profile)
+        var args = SSHCommandBuilder.arguments(
             profile: profile,
             mode: effectiveMode,
             localEndpoint: sshEndpoint,
             httpEntryLocalPort: httpEntryPort
         )
+        if multiplexReady {
+            args.insert(contentsOf: SSHMultiplexControl.masterOptions(for: profile), at: max(0, args.count - 1))
+        }
         let handle = processFactory.make(
             arguments: args,
             environment: SSHProcessLauncher.sshEnvironment(credential: askpass)

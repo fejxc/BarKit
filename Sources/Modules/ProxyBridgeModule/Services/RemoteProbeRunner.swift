@@ -61,15 +61,42 @@ final class SSHRemoteProbe: RemoteProbeExecuting {
     }
 
     /// 生产实现：业务目标经 ServerProfile.sanitizedProbeTarget 清洗，非法回落固定目标。
+    /// 隧道 ssh 存活时经 ControlMaster 控制套接字复用同一连接（免重新握手/认证，
+    /// 密码模式也无需再创建 askpass 凭据）；复用失败自动回退一次性直连。
     func probe(profile: ServerProfile, remotePort: Int, protocol: ProxyProtocol, password: String?, urlString: String?) async -> RemoteProbeOutcome {
         let target = ServerProfile.sanitizedProbeTarget(urlString) ?? CurlProxyProbe.verificationURL
+        if let controlPath = SSHMultiplexControl.usableSocketPath(for: profile) {
+            let attempt = await Self.run(
+                factory: factory, profile: profile, remotePort: remotePort, protocol: `protocol`,
+                password: nil, urlString: target, controlPath: controlPath
+            )
+            if !attempt.muxTransportFailed { return attempt.outcome }
+            // 控制套接字失效（陈旧/主连接不可达）→ 回退与未启用复用完全一致的直连探测
+        }
+        return await Self.run(
+            factory: factory, profile: profile, remotePort: remotePort, protocol: `protocol`,
+            password: password, urlString: target, controlPath: nil
+        ).outcome
+    }
+
+    private static func run(
+        factory: any SSHProcessFactory,
+        profile: ServerProfile,
+        remotePort: Int,
+        protocol: ProxyProtocol,
+        password: String?,
+        urlString: String,
+        controlPath: String?
+    ) async -> (outcome: RemoteProbeOutcome, muxTransportFailed: Bool) {
         let args = RemoteProbeCommand.arguments(
             profile: profile,
             remotePort: remotePort,
             protocol: `protocol`,
-            urlString: target
+            urlString: urlString,
+            controlPath: controlPath
         )
-        let credential = password.flatMap { SSHAskpassCredential(password: $0) }
+        // 复用主连接时无需认证，也就不创建 askpass 凭据文件
+        let credential = controlPath == nil ? password.flatMap { SSHAskpassCredential(password: $0) } : nil
         let handle = factory.make(
             arguments: args,
             environment: SSHProcessLauncher.sshEnvironment(credential: credential)
@@ -78,7 +105,7 @@ final class SSHRemoteProbe: RemoteProbeExecuting {
             try handle.start()
         } catch {
             credential?.destroy()
-            return .unknown(reason: "无法启动远端探测 ssh：\(error.localizedDescription)")
+            return (.unknown(reason: "无法启动远端探测 ssh：\(error.localizedDescription)"), false)
         }
         return await withTaskCancellationHandler {
             defer { credential?.destroy() }
@@ -86,17 +113,18 @@ final class SSHRemoteProbe: RemoteProbeExecuting {
             let exited = await handle.waitForExit(timeout: 20)
             if Task.isCancelled {
                 handle.terminate()
-                return .unknown(reason: "远端探测已取消")
+                return (.unknown(reason: "远端探测已取消"), false)
             }
             guard exited, !handle.isRunning else {
                 handle.terminate()
-                return .unknown(reason: "远端探测超时")
+                return (.unknown(reason: "远端探测超时"), false)
             }
-            return Self.parse(
-                exitCode: handle.exitCode ?? 255,
-                stdout: handle.stdoutTail,
-                stderr: handle.stderrTail
-            )
+            let exitCode = handle.exitCode ?? 255
+            let stderr = handle.stderrTail
+            let outcome = Self.parse(exitCode: exitCode, stdout: handle.stdoutTail, stderr: stderr)
+            let muxFailed = controlPath != nil && exitCode == 255
+                && (stderr.contains("Control socket") || stderr.lowercased().contains("mux"))
+            return (outcome, muxFailed)
         } onCancel: {
             handle.terminate()
         }

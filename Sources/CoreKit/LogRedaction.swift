@@ -121,14 +121,21 @@ public enum LogRedaction {
             }
         }
 
-        let checkKeyPaths = options.contains(.keyPaths) && ((hasSlash && hasDot) || hasDot)
+        // 关键词前置判断：仅在消息里真的出现对应关键词时才跑正则（绝大多数日志零正则）。
+        // 关键词匹配用纯字节扫描（ASCII 不区分大小写），避免 lowercased()/String.contains 的分配与 Unicode 迭代。
+        let checkKeyPaths = options.contains(.keyPaths) && hasDot
+            && ((hasSlash && message.contains("/.ssh/")) || containsAnyASCII(message, Self.keyFileKeywords))
         let checkUserHost = options.contains(.userHost) && hasAt
         let checkIP = options.contains(.ipAddresses) && hasDot && hasDigit
         let checkBearer = options.contains(.tokens) && hasSpace && asciiAlnumCount >= 13
+            && containsAnyASCII(message, Self.bearerKeywords)
         let checkKV = options.contains(.tokens) && hasColonOrEq && asciiAlnumCount >= 13
+            && containsAnyASCII(message, Self.kvKeywords)
         let checkPrefixed = options.contains(.tokens) && hasDash && asciiAlnumCount >= 18
+            && containsAnyASCII(message, Self.prefixedKeywords)
         let checkHex = options.contains(.tokens) && maxHexRun >= 32
         let checkSSHPubKey = hasDash && hasSpace && asciiAlnumCount >= 26
+            && containsAnyASCII(message, Self.sshKeyKeywords)
 
         guard checkKeyPaths || checkUserHost || checkIP || checkBearer || checkKV || checkPrefixed || checkHex || checkSSHPubKey else {
             return message
@@ -139,9 +146,7 @@ public enum LogRedaction {
             if hasSlash && message.contains("/.ssh/") {
                 replace(keyPathSSHRegex, in: ns, with: "[密钥路径]")
             }
-            if hasDot {
-                replace(keyPathFileRegex, in: ns, with: "[密钥文件]")
-            }
+            replace(keyPathFileRegex, in: ns, with: "[密钥文件]")
         }
         if checkUserHost {
             replace(userHostRegex, in: ns, with: "[用户@主机]")
@@ -161,7 +166,7 @@ public enum LogRedaction {
         if checkHex {
             replace(hexTokenRegex, in: ns, with: "[十六进制串]")
         }
-        if checkSSHPubKey && message.contains("ssh-") {
+        if checkSSHPubKey {
             replace(sshPublicKeyRegex, in: ns, with: "[公钥内容]")
         }
         return ns as String
@@ -169,6 +174,43 @@ public enum LogRedaction {
 
     public static func sanitizeForStorage(_ raw: String) -> String {
         redact(sanitize(raw), options: .all)
+    }
+
+    private static let keyFileKeywords: [[UInt8]] = ["pem", "key", "p12", "pfx"].map { Array($0.utf8) }
+    private static let bearerKeywords: [[UInt8]] = ["bearer", "basic", "token"].map { Array($0.utf8) }
+    private static let kvKeywords: [[UInt8]] = ["token", "key", "secret", "password"].map { Array($0.utf8) }
+    private static let prefixedKeywords: [[UInt8]] = ["sk-", "gh"].map { Array($0.utf8) }
+    private static let sshKeyKeywords: [[UInt8]] = ["ssh-"].map { Array($0.utf8) }
+
+    /// 纯字节关键词匹配（ASCII 不区分大小写）；无分配，替代 lowercased()+contains 的前置判断。
+    private static func containsAnyASCII(_ message: String, _ keywords: [[UInt8]]) -> Bool {
+        let contiguous = message.utf8.withContiguousStorageIfAvailable { hay in
+            scan(hay, keywords)
+        }
+        if let contiguous { return contiguous }
+        let bytes = Array(message.utf8)
+        return bytes.withUnsafeBufferPointer { scan($0, keywords) }
+    }
+
+    private static func scan(_ hay: UnsafeBufferPointer<UInt8>, _ keywords: [[UInt8]]) -> Bool {
+        let n = hay.count
+        guard n > 0 else { return false }
+        for keyword in keywords {
+            let m = keyword.count
+            guard m <= n else { continue }
+            var i = 0
+            outer: while i <= n - m {
+                var j = 0
+                while j < m {
+                    var b = hay[i + j]
+                    if b >= 0x41 && b <= 0x5A { b &+= 0x20 }
+                    if b != keyword[j] { i += 1; continue outer }
+                    j += 1
+                }
+                return true
+            }
+        }
+        return false
     }
 
     private static func replace(_ regex: NSRegularExpression, in text: NSMutableString, with replacement: String) {

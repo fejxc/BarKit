@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Darwin
 @testable import ProxyBridgeModule
 
 /// SSH 参数构建与远端探测命令（U07/U08 + 注入面）。
@@ -217,5 +218,91 @@ final class SSHCommandBuilderTests {
         #expect(script.contains("'https://www.example.com/v1/messages?foo=1&bar=2'"))
         // 引号必须落在 URL 前后，shell 词法下 curl 只收到一个参数
         #expect(!(script.contains("bar=2 ")))
+    }
+
+    // MARK: SSH 连接复用（ControlMaster）
+
+    /// 复用套接字路径稳定、按用户隔离、长度低于 UNIX socket 上限，且不同 profile 互不冲突。
+    @Test func testMultiplexSocketPathIsStableShortAndUnique() {
+        var a = profile()
+        a.id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        var b = profile()
+        b.id = UUID(uuidString: "66666666-7777-8888-9999-AAAAAAAAAAAA")!
+        let pathA = SSHMultiplexControl.socketPath(for: a)
+        #expect(pathA == SSHMultiplexControl.socketPath(for: a))
+        #expect(pathA != SSHMultiplexControl.socketPath(for: b))
+        #expect(pathA.hasPrefix("/tmp/barkit-ssh-\(getuid())/"))
+        #expect(pathA.hasSuffix(".sock"))
+        #expect(pathA.utf8.count < 104, Comment(rawValue: "UNIX socket 路径必须短于 104 字节"))
+    }
+
+    /// 主连接参数：启用 ControlMaster、禁用 ControlPersist、ControlPath 指向该 profile 套接字。
+    @Test func testMultiplexMasterOptions() {
+        let p = profile()
+        let options = SSHMultiplexControl.masterOptions(for: p)
+        #expect(options.contains("ControlMaster=yes"))
+        #expect(options.contains("ControlPersist=no"))
+        #expect(options.contains("ControlPath=\(SSHMultiplexControl.socketPath(for: p))"))
+        // 真实启动时这些参数必须位于 destination 之前（ssh 在 destination 后不再解析 -o）
+        var args = SSHCommandBuilder.arguments(profile: p, localEndpoint: endpoint)
+        args.insert(contentsOf: options, at: args.count - 1)
+        #expect(args.last == "sunyun@10.11.154.192")
+        #expect(args.firstIndex(of: "ControlMaster=yes")! < args.count - 1)
+    }
+
+    /// 无控制套接字时探测不启用复用；显式 controlPath 时 -S 必须位于 destination 之前。
+    @Test func testRemoteProbeUsesControlSocketOnlyWhenProvided() {
+        var p = profile()
+        p.id = UUID()
+        #expect(SSHMultiplexControl.usableSocketPath(for: p) == nil)
+        let base = RemoteProbeCommand.arguments(
+            profile: p, remotePort: 7890, protocol: .http, urlString: "https://www.example.com/"
+        )
+        #expect(!(base.contains("-S")))
+        let socket = SSHMultiplexControl.socketPath(for: p)
+        let muxed = RemoteProbeCommand.arguments(
+            profile: p, remotePort: 7890, protocol: .http,
+            urlString: "https://www.example.com/", controlPath: socket
+        )
+        guard let s = muxed.firstIndex(of: "-S") else {
+            return #expect(false, Comment(rawValue: "复用探测必须带 -S"))
+        }
+        #expect(muxed[s + 1] == socket)
+        #expect(muxed[muxed.count - 2] == "sunyun@10.11.154.192")
+        #expect(muxed.last == base.last)
+        #expect(muxed.contains("StrictHostKeyChecking=yes"), Comment(rawValue: "复用路径同样保留主机密钥校验"))
+    }
+
+    /// 只有真实 UNIX socket 才被视为可复用主连接；普通文件/不存在都不算。
+    @Test func testUsableSocketPathDetectsRealSocket() throws {
+        var p = profile()
+        p.id = UUID()
+        let path = SSHMultiplexControl.socketPath(for: p)
+        #expect(SSHMultiplexControl.prepare(for: p))
+        defer { SSHMultiplexControl.removeSocket(for: p) }
+        #expect(SSHMultiplexControl.usableSocketPath(for: p) == nil)
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(fd >= 0)
+        defer { if fd >= 0 { close(fd) } }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8) + [0]
+        _ = withUnsafeMutableBytes(of: &addr.sun_path) { dest in
+            dest.copyBytes(from: bytes)
+        }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(rc == 0, Comment(rawValue: "测试用 UNIX socket 应能绑定：\(String(cString: strerror(errno)))"))
+        #expect(SSHMultiplexControl.usableSocketPath(for: p) == path)
+
+        // 换成同名普通文件 → 不再视为可用套接字
+        close(fd)
+        SSHMultiplexControl.removeSocket(for: p)
+        FileManager.default.createFile(atPath: path, contents: Data())
+        #expect(SSHMultiplexControl.usableSocketPath(for: p) == nil)
     }
 }

@@ -392,6 +392,8 @@ public final class AppUpdateManager: ObservableObject {
     private let currentVersionProvider: () -> String
     private let releaseFallbackURL: URL?
     private var eventToken: UUID?
+    /// 最近一次检查是否成功访问到发布服务（与「是否有新版本」区分）。
+    private var lastCheckReachedService = false
 
     public var currentVersion: String {
         currentVersionProvider()
@@ -454,7 +456,7 @@ public final class AppUpdateManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let self, self.autoCheckEnabled else { return }
             await self.checkForUpdates(manual: false)
-            guard self.availableUpdate == nil else { return }
+            guard self.availableUpdate == nil, !self.lastCheckReachedService else { return }
             try? await Task.sleep(nanoseconds: 60_000_000_000)
             guard self.autoCheckEnabled, self.availableUpdate == nil else { return }
             await self.checkForUpdates(manual: false)
@@ -470,6 +472,7 @@ public final class AppUpdateManager: ObservableObject {
         }
         if manual { checkState = .checking }
         guard let info = await checker.latestRelease() else {
+            lastCheckReachedService = false
             if manual {
                 let reason = "网络不可用或无法访问 GitHub Releases"
                 checkState = .failed(reason)
@@ -477,6 +480,7 @@ public final class AppUpdateManager: ObservableObject {
             }
             return
         }
+        lastCheckReachedService = true
         if AppVersion.isNewer(candidate: info.latestVersion, current: currentVersion) {
             let isNew = availableUpdate?.latestVersion != info.latestVersion
             availableUpdate = info

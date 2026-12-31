@@ -23,7 +23,7 @@ final class TCPRelay: TCPRelaying, @unchecked Sendable {
     let sessionID = UUID()
     var onStatistics: (@Sendable (TrafficSnapshot) -> Void)?
     var onFailure: (@Sendable (String, TunnelFailureKind) -> Void)?
-    private let queue = DispatchQueue(label: "ProxyBridge.tcp-relay", qos: .utility)
+    private let queue = DispatchQueue(label: "ProxyBridge.tcp-relay", qos: .userInitiated)
     private var listener: NWListener?
     private var pairs: [UUID: Pair] = [:]
     private var startup: CheckedContinuation<UInt16, Error>?
@@ -294,7 +294,7 @@ final class TCPRelay: TCPRelaying, @unchecked Sendable {
             guard !closed else { return }
             let source = upload ? incoming : outgoing
             let destination = upload ? outgoing : incoming
-            source.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, eof, error in
+            source.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, eof, error in
                 guard let self, !self.closed else { return }
                 guard error == nil else { self.close(); return }
                 // .finalMessage closes only the sending half. The reverse pump

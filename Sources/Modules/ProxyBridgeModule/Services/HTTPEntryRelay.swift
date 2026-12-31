@@ -73,7 +73,7 @@ struct HTTPEntryRelayFactory: Sendable {
 
 final class HTTPEntryRelay: HTTPEntryRelaying, @unchecked Sendable {
     var onFailure: (@Sendable (String) -> Void)?
-    private let queue = DispatchQueue(label: "ProxyBridge.http-entry-relay", qos: .utility)
+    private let queue = DispatchQueue(label: "ProxyBridge.http-entry-relay", qos: .userInitiated)
     private var listener: NWListener?
     private var connections: [UUID: EntryConnection] = [:]
     private var startup: CheckedContinuation<UInt16, Error>?
@@ -674,7 +674,7 @@ private final class EntryConnection: @unchecked Sendable {
 
     private func pump(from source: NWConnection, to destination: NWConnection) {
         let fromIncoming = source === incoming
-        source.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, eof, error in
+        source.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, eof, error in
             guard let self, self.phase == .tunneling else { return }
             guard error == nil else { self.close(); return }
             destination.send(content: data, contentContext: eof ? .finalMessage : .defaultMessage, isComplete: true, completion: .contentProcessed { [weak self] sendError in

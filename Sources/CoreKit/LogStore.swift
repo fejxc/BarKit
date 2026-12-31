@@ -35,17 +35,15 @@ public struct LogEntry: Identifiable, Equatable, Sendable {
 }
 
 /// 独立于 MainActor 的磁盘写入器：句柄与串行队列封装在此，避免跨线程访问隔离状态。
+/// 写入按批合并：一次 syscall 落多行，避免日志突发时每条日志一次 write 唤醒。
 private final class DiskLogWriter: @unchecked Sendable {
     let directoryURL: URL
     private var fileSizeLimit: Int = 2 * 1024 * 1024
     private let queue = DispatchQueue(label: "dev.sunyun.barkit.logdisk", qos: .utility)
     private var handles: [String: FileHandle] = [:]
     private var fileSizes: [String: Int] = [:]
-    private let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter
-    }()
+    private var timeBuffer = tm()
+    private var dateBuffer = [CChar](repeating: 0, count: 32)
 
     init(directoryURL: URL, fileSizeLimit: Int = 2 * 1024 * 1024) {
         self.directoryURL = directoryURL
@@ -64,8 +62,14 @@ private final class DiskLogWriter: @unchecked Sendable {
         queue.async { self.fileSizeLimit = limit }
     }
 
-    func writeAsync(_ entry: LogEntry) {
-        queue.async { self.write(entry) }
+    func writeBatch(_ entries: [LogEntry]) {
+        guard !entries.isEmpty else { return }
+        queue.async { self.performWrite(entries) }
+    }
+
+    /// 同步写出并排空队列（退出前保证不丢最后一批日志）。
+    func flushSync() {
+        queue.sync {}
     }
 
     private func url(for key: String) -> URL {
@@ -85,15 +89,46 @@ private final class DiskLogWriter: @unchecked Sendable {
         return handle
     }
 
-    private func write(_ entry: LogEntry) {
-        let key = entry.moduleID ?? "app"
+    /// 仅在本队列调用：按模块聚合后每模块一次 write；同一秒内的日志复用时间戳字符串。
+    private func performWrite(_ entries: [LogEntry]) {
+        var grouped: [String: Data] = [:]
+        var cachedSecond: Int64 = .min
+        var cachedTimestamp = ""
+        for entry in entries {
+            let second = Int64(entry.timestamp.timeIntervalSince1970)
+            if second != cachedSecond {
+                cachedSecond = second
+                cachedTimestamp = formatTimestamp(entry.timestamp)
+            }
+            let key = entry.moduleID ?? "app"
+            var data = grouped[key] ?? Data()
+            if data.isEmpty { data.reserveCapacity(entries.count * 64) }
+            let line = "\(cachedTimestamp) [\(entry.level.displayName)] \(entry.message)\n"
+            data.append(contentsOf: line.utf8)
+            grouped[key] = data
+        }
+        for (key, data) in grouped {
+            write(data, key: key)
+        }
+    }
+
+    /// 免 DateFormatter 分配的时间戳（localtime_r + strftime 复用缓冲区）。
+    private func formatTimestamp(_ date: Date) -> String {
+        var seconds = time_t(date.timeIntervalSince1970)
+        localtime_r(&seconds, &timeBuffer)
+        dateBuffer.withUnsafeMutableBufferPointer { buffer in
+            _ = strftime(buffer.baseAddress!, buffer.count, "%Y-%m-%d %H:%M:%S", &timeBuffer)
+        }
+        return String(cString: dateBuffer)
+    }
+
+    private func write(_ data: Data, key: String) {
+        guard !data.isEmpty else { return }
         let target = url(for: key)
         if (fileSizes[key] ?? 0) > fileSizeLimit {
             rotate(key: key, url: target)
         }
         guard let handle = openHandle(for: key) else { return }
-        let line = "\(dateFormatter.string(from: entry.timestamp)) [\(entry.level.displayName)] \(entry.message)\n"
-        let data = Data(line.utf8)
         do {
             try handle.write(contentsOf: data)
             fileSizes[key, default: 0] += data.count
@@ -137,6 +172,11 @@ public final class LogStore {
     private var writer: DiskLogWriter?
     private var entries: [LogEntry] = []
     private let osLog = Logger(subsystem: BarKitPaths.bundleID, category: "logs")
+    /// 磁盘写入批处理：40ms 或 128 条触发一次批量写，日志突发时 syscall/唤醒降两个数量级。
+    nonisolated private static let flushDelayNanos: UInt64 = 40_000_000
+    nonisolated private static let maxBatchSize = 128
+    private var pendingEntries: [LogEntry] = []
+    private var pendingFlushTask: Task<Void, Never>?
 
     /// - `persistToDisk: false` 仅内存，供测试使用。
     public init(directoryURL: URL? = nil, persistToDisk: Bool = true) {
@@ -159,8 +199,43 @@ public final class LogStore {
         case .warning: osLog.warning("\(text, privacy: .private)")
         case .error: osLog.error("\(text, privacy: .private)")
         }
-        writer?.writeAsync(entry)
+        if writer != nil {
+            pendingEntries.append(entry)
+            if pendingEntries.count >= Self.maxBatchSize {
+                flushPendingBatch()
+            } else if pendingFlushTask == nil {
+                pendingFlushTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.flushDelayNanos)
+                    guard !Task.isCancelled else { return }
+                    self?.flushPendingBatch()
+                }
+            }
+        }
         return entry
+    }
+
+    private func flushPendingBatch() {
+        pendingFlushTask?.cancel()
+        pendingFlushTask = nil
+        guard let writer, !pendingEntries.isEmpty else {
+            pendingEntries.removeAll(keepingCapacity: true)
+            return
+        }
+        let batch = pendingEntries
+        pendingEntries.removeAll(keepingCapacity: true)
+        writer.writeBatch(batch)
+    }
+
+    /// 同步落盘：退出前调用，保证最后一批日志不丢失。
+    public func flush() {
+        if !pendingEntries.isEmpty, let writer {
+            pendingFlushTask?.cancel()
+            pendingFlushTask = nil
+            let batch = pendingEntries
+            pendingEntries.removeAll(keepingCapacity: true)
+            writer.writeBatch(batch)
+        }
+        writer?.flushSync()
     }
 
     public func allEntries() -> [LogEntry] { entries }

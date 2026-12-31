@@ -162,7 +162,8 @@ enum RemoteProbeCommand {
         profile: ServerProfile,
         remotePort: Int,
         protocol: ProxyProtocol,
-        urlString: String
+        urlString: String,
+        controlPath: String? = nil
     ) -> [String] {
         precondition((1...65_535).contains(profile.sshPort), "sshPort 必须在 1–65535")
         precondition((1...65_535).contains(remotePort), "remotePort 必须在 1–65535")
@@ -189,6 +190,10 @@ enum RemoteProbeCommand {
            let path = profile.identityFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
            !path.isEmpty {
             args += ["-i", path]
+        }
+        // 复用隧道主连接：命中控制套接字时无需重新握手/认证（密码模式也不再创建 askpass 凭据）。
+        if let controlPath {
+            args += ["-S", controlPath, "-o", "ControlMaster=no"]
         }
         SSHCommandBuilder.applyTestIsolation(to: &args)
         args.append(SSHCommandBuilder.destination(profile: profile))

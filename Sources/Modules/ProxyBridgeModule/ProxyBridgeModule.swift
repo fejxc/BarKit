@@ -70,8 +70,11 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
     public func start(context: CoreContext) async throws {
         self.context = context
         isRunning = true
-        // 旧目录一次性无损复制迁移（不删旧目录）
-        _ = ProxyBridgeDataMigrator.migrateIfNeeded(to: context.dataDirectory(for: id))
+        // 旧目录一次性无损复制迁移（不删旧目录）；放到后台队列，避免启动时阻塞主线程。
+        let targetDirectory = context.dataDirectory(for: id)
+        _ = await Task.detached(priority: .utility) {
+            ProxyBridgeDataMigrator.migrateIfNeeded(to: targetDirectory)
+        }.value
 
         // 复用宿主共享 LogStore，避免对 app.log 打开双份 FileHandle；
         // 关闭 CoreKitSystemServices 的内部事件总线订阅，统一由本模块 onSystemEvent 单点分发。
