@@ -118,8 +118,6 @@ struct TomlDocumentEditor {
         blocks.filter { $0.path == path && !deletedIDs.contains($0.id) }
     }
 
-    var deletedBlockIDs: Set<String> { deletedIDs }
-
     func rawValue(blockID: String, key: String) -> String? {
         guard let block = block(id: blockID), let span = block.keys[key] else { return nil }
         let start = Array(lines[span.startLine])

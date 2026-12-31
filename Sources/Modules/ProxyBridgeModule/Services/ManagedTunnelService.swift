@@ -372,8 +372,17 @@ final class ManagedTunnelService: TunnelService {
         suppressEvents = false
     }
 
-    private var localInterval: Double { localIntervalOverride ?? Double(settings.localCheckIntervalSeconds) }
-    private var remoteInterval: Double { remoteIntervalOverride ?? Double(settings.remoteCheckIntervalSeconds) }
+    /// 低电量模式下把周期性健康检查间隔拉长一倍，减少后台唤醒与探测能耗
+    /// （与 FrpBar 的轮询策略一致；测试注入的 interval override 不受影响）。
+    private var lowPowerMultiplier: Double { ProcessInfo.processInfo.isLowPowerModeEnabled ? 2 : 1 }
+    private var localInterval: Double {
+        if let localIntervalOverride { return localIntervalOverride }
+        return Double(settings.localCheckIntervalSeconds) * lowPowerMultiplier
+    }
+    private var remoteInterval: Double {
+        if let remoteIntervalOverride { return remoteIntervalOverride }
+        return Double(settings.remoteCheckIntervalSeconds) * lowPowerMultiplier
+    }
 
     private func receive(_ event: TunnelEvent) {
         if case .traffic = event { onEvent?(event); return }

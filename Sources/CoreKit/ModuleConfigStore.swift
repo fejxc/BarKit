@@ -87,26 +87,6 @@ public struct ModuleConfigStore: Sendable {
         }
     }
 
-    /// 仅当目标不存在时，将已有 JSON 文件复制到本存储并标注 schema 版本；
-    /// 复制或校验失败时不留下半截文件（用于旧配置无损迁移的第一跳）。
-    public func migrateFromFile(at sourceURL: URL) -> Bool {
-        guard !exists, FileManager.default.fileExists(atPath: sourceURL.path) else { return false }
-        guard let data = try? Data(contentsOf: sourceURL),
-              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
-        if let version = object[Self.schemaVersionKey] as? Int, version > Self.currentSchemaVersion {
-            return false
-        }
-        object[Self.schemaVersionKey] = Self.currentSchemaVersion
-        do {
-            let migrated = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-            try writeAtomic(migrated)
-            return true
-        } catch {
-            try? FileManager.default.removeItem(at: fileURL)
-            return false
-        }
-    }
-
     /// 原子写入；写前备份旧文件，写入失败时自动回滚。
     private func writeAtomic(_ data: Data) throws {
         let fm = FileManager.default

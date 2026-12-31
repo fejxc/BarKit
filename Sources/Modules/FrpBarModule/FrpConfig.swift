@@ -51,8 +51,6 @@ struct ProxyConfig: Identifiable, Equatable {
         guard let port = localPort else { return localIP ?? "" }
         return "\(localIP ?? "127.0.0.1"):\(port)"
     }
-
-    var isSecretType: Bool { ["stcp", "xtcp", "sudp"].contains(type.lowercased()) }
 }
 
 struct VisitorConfig: Identifiable, Equatable {

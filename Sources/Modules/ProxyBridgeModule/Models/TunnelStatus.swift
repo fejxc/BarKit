@@ -62,16 +62,6 @@ enum TunnelRecoveryState: String, Sendable, Equatable {
     }
 }
 
-extension TunnelRecoveryState {
-    var healthDisplay: HealthCheckDisplay {
-        switch self {
-        case .scheduled, .executed: return .unknown
-        case .succeeded: return .ok
-        case .budgetExhausted: return .failed
-        }
-    }
-}
-
 /// 一次自愈决策的可解释记录。它不是故障本身，只说明策略选择了什么动作。
 struct TunnelRecoveryDecision: Equatable, Sendable {
     let scope: TunnelFaultScope

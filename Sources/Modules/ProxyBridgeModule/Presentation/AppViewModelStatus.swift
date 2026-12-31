@@ -193,23 +193,6 @@ extension AppViewModel {
         toneAttentionOrder.firstIndex(of: tone) ?? 0
     }
 
-    /// 菜单栏图标（SF Symbol，按色调区分）。多台活跃时取聚合最差 tone。
-    var menuBarSymbolName: String {
-        switch activeSessionDigest.worstTone ?? overallPresentation.tone {
-        case .gray: return "arrow.left.arrow.right"
-        case .blue: return "arrow.left.arrow.right.circle"
-        case .green: return "arrow.left.arrow.right.circle.fill"
-        case .orange: return "exclamationmark.arrow.circlepath"
-        case .red: return "exclamationmark.triangle"
-        }
-    }
-
-    /// 菜单栏图标无障碍标题：多台活跃时聚合描述，否则单台标题（既有行为）。
-    var menuBarAccessibilityTitle: String {
-        guard let worst = activeSessionDigest.worstItem else { return overallPresentation.title }
-        return String(format: L10n.t("%d 台活跃，最需注意：%@"), activeSessionDigest.activeCount, worst.name)
-    }
-
     /// 主按钮形态。
     enum PrimaryAction: Equatable {
         case connect          // 显示「连接」

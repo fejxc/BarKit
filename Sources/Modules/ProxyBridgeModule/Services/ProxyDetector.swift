@@ -61,10 +61,6 @@ struct ProxyDetectionState: Equatable, Sendable {
         }
         return preferredSource.first?.endpoint
     }
-
-    var verifiedCandidates: [ProxyCandidate] {
-        candidates.filter { $0.capability == .verified }
-    }
 }
 
 /// 本地代理检测服务抽象。

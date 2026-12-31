@@ -55,8 +55,6 @@ final class ProfileRepository: @unchecked Sendable {
         return base.appendingPathComponent("BarKit/modules/proxybridge", isDirectory: true)
     }
 
-    var storageFileURL: URL { fileURL }
-
     /// 最近一次 load() 中被隔离的损坏条目数。
     var lastLoadCorruptedEntryCount: Int { queue.sync { lastCorruptedEntryCount } }
 

@@ -90,6 +90,9 @@ final class LocalProxyDetector: ProxyDetectorService {
 
     /// 变化防抖间隔。默认 800ms；测试注入更短值。
     var debounceSeconds: TimeInterval = 0.8
+    /// 出口 IP 探测最短间隔（秒）：系统代理配置抖动可能连续触发重扫，
+    /// 同一端点在窗口内复用上次结果，避免重复发起外网 HTTPS 请求（能耗优化）。
+    var egressProbeMinInterval: TimeInterval = 15
 
     private var state = ProxyDetectionState()
     private var debounceTask: Task<Void, Never>?
@@ -98,6 +101,9 @@ final class LocalProxyDetector: ProxyDetectorService {
     private var scanGeneration = 0
     /// 系统变化通知链路是否可用（不可用时如实提示用户依赖手动刷新）。
     private var monitorHealthy = true
+    /// 最近一次出口 IP 探测的端点与时间（节流用）。
+    private var lastEgressProbe: (endpointKey: String, at: Date)?
+    private var lastDirectEgressProbeAt: Date?
 
     init(
         provider: any SystemProxyProviding,
@@ -117,7 +123,7 @@ final class LocalProxyDetector: ProxyDetectorService {
     }
 
     func detect() {
-        beginScan(reason: "手动刷新")
+        beginScan(reason: "手动刷新", forceEgressProbe: true)
     }
 
     @discardableResult
@@ -146,7 +152,7 @@ final class LocalProxyDetector: ProxyDetectorService {
 
     // MARK: 扫描
 
-    private func beginScan(reason: String) {
+    private func beginScan(reason: String, forceEgressProbe: Bool = false) {
         scanTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration
@@ -198,23 +204,44 @@ final class LocalProxyDetector: ProxyDetectorService {
             self.state.limitations = limitations
             self.state.systemProxyActiveButUnresolved = snapshot.pacEnabled && built.candidates.isEmpty
 
-            // 出口 IP 指纹：对最佳已验证端点探测（节点切换检测用；失败如实 nil）
+            // 出口 IP 指纹：对最佳已验证端点探测（节点切换检测用；失败如实 nil）。
+            // 同一端点在节流窗口内复用上次结果，避免系统配置抖动引发连续外网探测。
             if let egressProber,
                let best = self.state.bestVerifiedEndpoint() {
-                self.state.egressIP = await egressProber.probe(
-                    host: best.host, port: best.port, protocol: best.protocol
-                )
-                guard generation == self.scanGeneration, !Task.isCancelled else { return }
+                let key = "\(best.host):\(best.port):\(best.protocol.rawValue)"
+                var throttled = false
+                if !forceEgressProbe, let last = self.lastEgressProbe, last.endpointKey == key,
+                   Date().timeIntervalSince(last.at) < self.egressProbeMinInterval {
+                    throttled = true
+                }
+                if !throttled {
+                    let value = await egressProber.probe(
+                        host: best.host, port: best.port, protocol: best.protocol
+                    )
+                    guard generation == self.scanGeneration, !Task.isCancelled else { return }
+                    self.state.egressIP = value
+                    self.lastEgressProbe = (key, Date())
+                }
             } else {
                 self.state.egressIP = nil
+                self.lastEgressProbe = nil
             }
 
             // 无本地端口时没有既有代理出口指纹；当前网络出口是可比较的弱信号。
             if self.state.bestVerifiedEndpoint() == nil, let directEgressProber {
-                self.state.directEgressIP = await directEgressProber.probeCurrentNetwork()
-                guard generation == self.scanGeneration, !Task.isCancelled else { return }
+                var throttled = false
+                if !forceEgressProbe, let last = self.lastDirectEgressProbeAt,
+                   Date().timeIntervalSince(last) < self.egressProbeMinInterval {
+                    throttled = true
+                }
+                if !throttled {
+                    self.state.directEgressIP = await directEgressProber.probeCurrentNetwork()
+                    guard generation == self.scanGeneration, !Task.isCancelled else { return }
+                    self.lastDirectEgressProbeAt = Date()
+                }
             } else {
                 self.state.directEgressIP = nil
+                self.lastDirectEgressProbeAt = nil
             }
 
             self.state.lastScanAt = Date()

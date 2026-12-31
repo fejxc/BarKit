@@ -867,21 +867,6 @@ final class AppViewModel {
         logStore.append(raw: "本地代理模式切换为「\(mode.displayName)」", level: .info, profileId: profile.id)
     }
 
-    func setConnectionMode(_ mode: ConnectionMode) {
-        guard var profile = currentProfile, profile.connectionMode != mode else { return }
-        profile.connectionMode = mode
-        upsertProfile(profile)
-        logStore.append(raw: "连接模式切换为「\(mode.displayName)」", level: .info, profileId: profile.id)
-    }
-
-    /// 设置当前 profile 的首选协议（http/socks5，仍受实测能力约束）。
-    func setPreferredProtocol(_ proto: ProxyProtocol) {
-        guard var profile = currentProfile else { return }
-        guard profile.preferredProtocol != proto else { return }
-        profile.preferredProtocol = proto
-        upsertProfile(profile)
-    }
-
     // MARK: - 通用设置
 
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {

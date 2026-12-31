@@ -165,7 +165,6 @@ struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
     var displayHost: String {
         host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
     }
-    var remoteListenDisplay: String { "\(Self.remoteBindHost):\(remotePort)" }
     var remoteSocksListenDisplay: String { "\(Self.remoteBindHost):\(remoteSocksPort)" }
     var remoteHTTPListenDisplay: String { "\(Self.remoteBindHost):\(remoteHTTPPort)" }
 

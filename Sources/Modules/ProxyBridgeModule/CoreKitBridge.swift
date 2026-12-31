@@ -262,7 +262,6 @@ final class PowerAssertionService: PowerAssertionControlling {
 }
 
 struct ConnectionNotificationPolicy {
-    var degradedDelay: TimeInterval = 60
     var cooldown: TimeInterval = 300
     private var lastSent: [UUID: Date] = [:]
 

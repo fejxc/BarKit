@@ -18,10 +18,6 @@ struct SystemProxySnapshot: Equatable, Sendable {
     var pacEnabled = false
     var pacURL: String?
     var autoDiscoveryEnabled = false
-
-    var hasAnyExplicitProxy: Bool {
-        http != nil || https != nil || socks != nil
-    }
 }
 
 /// Reads proxy variables visible to this app process. Values remain in memory
