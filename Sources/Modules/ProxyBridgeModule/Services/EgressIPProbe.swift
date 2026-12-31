@@ -118,21 +118,18 @@ final class CurlEgressIPProbe: EgressIPProbing, DirectEgressIPProbing {
         process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let outPipe = Pipe()
-        let errPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = errPipe
+        process.standardError = outPipe
         do {
             try process.run()
         } catch {
             return ""
         }
         cancellationBox?.set(process)
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        _ = errPipe.fileHandleForReading.readDataToEndOfFile()
-        _ = ProcessRunLimit.wait(process, timeout: 8)
+        let result = ProcessRunLimit.collect(process, stdout: outPipe, timeout: 8)
         cancellationBox?.set(Process())
-        guard process.terminationStatus == 0 else { return "" }
-        return String(decoding: outData, as: UTF8.self)
+        guard result.completed, process.terminationStatus == 0 else { return "" }
+        return String(decoding: result.stdout, as: UTF8.self)
     }
 
     /// 解析 IP（纯函数）：接受 IPv4 / IPv6 字面量；其余（HTML/空/多行垃圾）返回 nil。

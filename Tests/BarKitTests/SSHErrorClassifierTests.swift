@@ -14,7 +14,7 @@ final class SSHErrorClassifierTests {
             stderr: "sunyun@10.11.154.192: Permission denied (publickey)."
         )
         guard case .authRequired(let detail) = c else {
-            return #expect(false, Comment(rawValue: "应为 authRequired，实际 \(c)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 authRequired，实际 \(c)"))
         }
         #expect(detail.contains("认证"))
     }
@@ -27,7 +27,7 @@ final class SSHErrorClassifierTests {
         // P0 起未知主机细分为 hostKeyUnknown（应用内 TOFU 引导可用），
         // 状态机相仍为 authRequired（终态，等用户动作）
         guard case .hostKeyUnknown(let detail) = c else {
-            return #expect(false, Comment(rawValue: "应为 hostKeyUnknown，实际 \(c)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 hostKeyUnknown，实际 \(c)"))
         }
         #expect(detail.contains("known_hosts") || detail.contains("指纹"))
         let (phase, _) = SSHErrorClassifier.phaseAndDetail(for: c)
@@ -42,7 +42,7 @@ final class SSHErrorClassifierTests {
             stderr: "Warning: remote port forwarding failed for listen port 7890"
         )
         guard case .error(let detail, let kind) = c else {
-            return #expect(false, Comment(rawValue: "应为 error，实际 \(c)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 error，实际 \(c)"))
         }
         #expect(detail.contains("端口") || detail.contains("转发"))
         // 结构化分类：转发绑定失败进限时冲突窗口，不走普通退避重试
@@ -51,7 +51,7 @@ final class SSHErrorClassifierTests {
 
     @Test func testAdministrativelyProhibitedIsError() {
         let c = SSHErrorClassifier.classify(exitCode: 255, stderr: "channel: administratively prohibited")
-        guard case .error = c else { return #expect(false, Comment(rawValue: "应为 error，实际 \(c)")) }
+        guard case .error = c else { return #expect(Bool(false), Comment(rawValue: "应为 error，实际 \(c)")) }
     }
 
     @Test func testNetworkFailuresAreError() {
@@ -62,20 +62,20 @@ final class SSHErrorClassifierTests {
             "ssh: connect to host 10.9.9.9 port 22: No route to host",
         ] {
             let c = SSHErrorClassifier.classify(exitCode: 255, stderr: stderr)
-            guard case .error = c else { return #expect(false, Comment(rawValue: "「\(stderr)」应为 error，实际 \(c)")) }
+            guard case .error = c else { return #expect(Bool(false), Comment(rawValue: "「\(stderr)」应为 error，实际 \(c)")) }
         }
     }
 
     @Test func testAgentRelatedAuthFailures() {
         let tooMany = SSHErrorClassifier.classify(exitCode: 255, stderr: "Too many authentication failures")
-        guard case .authRequired = tooMany else { return #expect(false, Comment(rawValue: "实际 \(tooMany)")) }
+        guard case .authRequired = tooMany else { return #expect(Bool(false), Comment(rawValue: "实际 \(tooMany)")) }
         let none = SSHErrorClassifier.classify(exitCode: 255, stderr: "no supported authentication methods left to try")
-        guard case .authRequired = none else { return #expect(false, Comment(rawValue: "实际 \(none)")) }
+        guard case .authRequired = none else { return #expect(Bool(false), Comment(rawValue: "实际 \(none)")) }
     }
 
     @Test func testUnknownFailureIsGeneric() {
         let c = SSHErrorClassifier.classify(exitCode: 74, stderr: "")
-        guard case .genericFailure(let code) = c else { return #expect(false, Comment(rawValue: "实际 \(c)")) }
+        guard case .genericFailure(let code) = c else { return #expect(Bool(false), Comment(rawValue: "实际 \(c)")) }
         #expect(code == 74)
     }
 
@@ -117,10 +117,10 @@ final class SSHErrorClassifierTests {
 
     @Test func testRemoteParseSSHFailures() {
         let auth = SSHRemoteProbe.parse(exitCode: 255, stdout: "", stderr: "Permission denied (publickey).")
-        guard case .authRequired = auth else { return #expect(false, Comment(rawValue: "实际 \(auth)")) }
+        guard case .authRequired = auth else { return #expect(Bool(false), Comment(rawValue: "实际 \(auth)")) }
 
         let refused = SSHRemoteProbe.parse(exitCode: 255, stdout: "", stderr: "Connection refused")
-        guard case .connectionFailure = refused else { return #expect(false, Comment(rawValue: "实际 \(refused)")) }
+        guard case .connectionFailure = refused else { return #expect(Bool(false), Comment(rawValue: "实际 \(refused)")) }
     }
 
     @Test func testRemoteParseNonProxyStatus() {
@@ -129,10 +129,10 @@ final class SSHErrorClassifierTests {
 
     @Test func testRemoteParseGarbageIsUnknown() {
         if case .unknown = SSHRemoteProbe.parse(exitCode: 0, stdout: "", stderr: "") {} else {
-            #expect(false, Comment(rawValue: "空输出应为 unknown"))
+            #expect(Bool(false), Comment(rawValue: "空输出应为 unknown"))
         }
         if case .unknown = SSHRemoteProbe.parse(exitCode: 0, stdout: "garbage", stderr: "") {} else {
-            #expect(false, Comment(rawValue: "垃圾输出应为 unknown"))
+            #expect(Bool(false), Comment(rawValue: "垃圾输出应为 unknown"))
         }
     }
 }

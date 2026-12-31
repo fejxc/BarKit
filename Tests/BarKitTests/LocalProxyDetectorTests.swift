@@ -31,11 +31,10 @@ final class LocalProxyDetectorTests {
         private let lock = NSLock()
         private var count = 0
         var calls: Int {
-            lock.lock(); defer { lock.unlock() }
-            return count
+            lock.withLock { count }
         }
         func probe(host: String, port: Int, protocol: ProxyProtocol) async -> String? {
-            lock.lock(); count += 1; lock.unlock()
+            lock.withLock { count += 1 }
             return "203.0.113.7"
         }
     }

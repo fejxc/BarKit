@@ -175,7 +175,7 @@ final class CurlProxyProbe: ProxyProbeExecuting {
         }
     }
 
-    /// 阻塞执行（调用方负责放到后台队列）。顺序：先读空管道再 wait，避免死锁。
+    /// 阻塞执行（调用方负责放到后台队列）：并发排空管道并施加超时，避免挂起或管道写满死锁。
     /// `cancellationBox` 非 nil 时登记进程引用，供 Task 取消时 terminate。
     static func run(arguments: [String], cancellationBox: ProcessBox? = nil) -> ProbeOutcome {
         let process = Process()
@@ -194,15 +194,13 @@ final class CurlProxyProbe: ProxyProbeExecuting {
             return .failed(reason: "无法启动 curl：\(error.localizedDescription)")
         }
         cancellationBox?.set(process)
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        _ = ProcessRunLimit.wait(process, timeout: 8)
+        let result = ProcessRunLimit.collect(process, stdout: outPipe, stderr: errPipe, timeout: 8)
         cancellationBox?.set(Process()) // 失效旧引用，防止取消时误杀无关进程
 
         return parse(
-            exitCode: process.terminationStatus,
-            stdout: String(decoding: outData, as: UTF8.self),
-            stderr: String(decoding: errData, as: UTF8.self)
+            exitCode: result.completed && !process.isRunning ? process.terminationStatus : -1,
+            stdout: String(decoding: result.stdout, as: UTF8.self),
+            stderr: String(decoding: result.stderr, as: UTF8.self)
         )
     }
 

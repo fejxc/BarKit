@@ -47,7 +47,7 @@ jobs:
         run: swift --version
 
       - name: Run unit tests
-        run: swift test --disable-sandbox
+        run: swift test --disable-sandbox -Xswiftc -warnings-as-errors
 
       - name: Build & verify Universal DMG
         env:
@@ -100,7 +100,6 @@ jobs:
           path: dist
 
       - name: Checkout fejxc/homebrew-tap
-        if: steps.token_check.outputs.enabled == 'true'
         uses: actions/checkout@v4
         with:
           repository: fejxc/homebrew-tap
@@ -108,7 +107,6 @@ jobs:
           path: homebrew-tap
 
       - name: Bump Cask & push
-        if: steps.token_check.outputs.enabled == 'true'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           SHA_FILE="dist/BarKit-${VERSION}-universal.dmg.sha256"

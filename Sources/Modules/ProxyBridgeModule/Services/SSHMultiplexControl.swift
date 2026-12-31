@@ -57,7 +57,7 @@ enum SSHMultiplexControl {
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8) + [0]
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { return false }
-        _ = withUnsafeMutableBytes(of: &address.sun_path) { destination in
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
             destination.copyBytes(from: bytes)
         }
         let result = withUnsafePointer(to: &address) {

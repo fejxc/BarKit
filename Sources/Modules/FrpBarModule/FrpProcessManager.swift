@@ -293,8 +293,8 @@ final class FrpProcessManager: ObservableObject {
         child.standardError = pipe
         child.standardInput = FileHandle.nullDevice
         guard (try? child.run()) != nil else { return (126, "无法启动 \(launchPath)") }
-        _ = ProcessRunLimit.wait(child, timeout: 10)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return (child.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let result = ProcessRunLimit.collect(child, stdout: pipe, timeout: 10)
+        let status = child.isRunning ? -1 : child.terminationStatus
+        return (status, String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }

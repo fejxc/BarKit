@@ -75,7 +75,7 @@ final class SSHCommandBuilderTests {
             localEndpoint: endpoint
         )
         guard let index = args.firstIndex(of: "-i") else {
-            return #expect(false, Comment(rawValue: "identityFile 模式必须有 -i"))
+            return #expect(Bool(false), Comment(rawValue: "identityFile 模式必须有 -i"))
         }
         #expect(args[index + 1] == spaced, Comment(rawValue: "路径必须作为独立参数逐字保真"))
         #expect(args.count - 1 == index + 2, Comment(rawValue: "-i 后是一个路径参数及目的地参数"))
@@ -86,7 +86,7 @@ final class SSHCommandBuilderTests {
         let local = LocalProxyEndpoint(host: "localhost", port: 1080, protocol: .socks5, origin: .manual)
         let args = SSHCommandBuilder.arguments(profile: profile(), localEndpoint: local)
         guard let index = args.firstIndex(of: "-R") else {
-            return #expect(false, Comment(rawValue: "必须有 -R"))
+            return #expect(Bool(false), Comment(rawValue: "必须有 -R"))
         }
         #expect(args[index + 1] == "127.0.0.1:7890:localhost:1080")
     }
@@ -94,7 +94,7 @@ final class SSHCommandBuilderTests {
     @Test func testReverseDynamicUsesNativeRemoteSocksSyntaxWithoutLocalEndpoint() {
         let args = SSHCommandBuilder.arguments(profile: profile(), mode: .reverseDynamic)
         guard let index = args.firstIndex(of: "-R"), args.indices.contains(index + 1) else {
-            return #expect(false, Comment(rawValue: "必须包含远端动态 SOCKS 转发参数"))
+            return #expect(Bool(false), Comment(rawValue: "必须包含远端动态 SOCKS 转发参数"))
         }
         #expect(args[index + 1] == "127.0.0.1:17890")
         #expect(args.contains("ExitOnForwardFailure=yes"))
@@ -134,11 +134,11 @@ final class SSHCommandBuilderTests {
     @Test func testPortsAreNumericOnlyInPosition() {
         let args = SSHCommandBuilder.arguments(profile: profile(port: 22), localEndpoint: endpoint)
         // -p 的值参数必须是纯数字
-        guard let p = args.firstIndex(of: "-p") else { return #expect(false, Comment(rawValue: "必须有 -p")) }
+        guard let p = args.firstIndex(of: "-p") else { return #expect(Bool(false), Comment(rawValue: "必须有 -p")) }
         #expect(args[p + 1] == "22")
         #expect(args[p + 1].allSatisfy { $0.isNumber })
         // 端口只能出现在 -p 值与 -R 转发串中
-        guard let r = args.firstIndex(of: "-R") else { return #expect(false, Comment(rawValue: "必须有 -R")) }
+        guard let r = args.firstIndex(of: "-R") else { return #expect(Bool(false), Comment(rawValue: "必须有 -R")) }
         #expect(args[r + 1].contains(":7890:"))
     }
 
@@ -177,7 +177,7 @@ final class SSHCommandBuilderTests {
         // 两条命令都必须带 -i 且路径逐字一致
         for args in [probeArgs, tunnelArgs] {
             guard let i = args.firstIndex(of: "-i") else {
-                return #expect(false, Comment(rawValue: "identityFile 模式下必须有 -i"))
+                return #expect(Bool(false), Comment(rawValue: "identityFile 模式下必须有 -i"))
             }
             #expect(args[i + 1] == spaced)
         }
@@ -265,7 +265,7 @@ final class SSHCommandBuilderTests {
             urlString: "https://www.example.com/", controlPath: socket
         )
         guard let s = muxed.firstIndex(of: "-S") else {
-            return #expect(false, Comment(rawValue: "复用探测必须带 -S"))
+            return #expect(Bool(false), Comment(rawValue: "复用探测必须带 -S"))
         }
         #expect(muxed[s + 1] == socket)
         #expect(muxed[muxed.count - 2] == "sunyun@10.11.154.192")
@@ -288,7 +288,7 @@ final class SSHCommandBuilderTests {
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8) + [0]
-        _ = withUnsafeMutableBytes(of: &addr.sun_path) { dest in
+        withUnsafeMutableBytes(of: &addr.sun_path) { dest in
             dest.copyBytes(from: bytes)
         }
         let rc = withUnsafePointer(to: &addr) {

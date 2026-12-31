@@ -122,13 +122,13 @@ final class FrpMonitor: ObservableObject {
         let modified: Date?
     }
 
-    private static let visibleFastInterval: TimeInterval = 2.0
+    private nonisolated static let visibleFastInterval: TimeInterval = 2.0
     /// 面板可见但连续无变化时的稳态间隔：降低常驻唤醒与管理接口请求频率。
-    private static let visibleSteadyInterval: TimeInterval = 4.0
-    private static let visibleSteadyThreshold = 2
-    private static let backgroundHealthyInterval: TimeInterval = 30.0
-    private static let backgroundStoppedInterval: TimeInterval = 60.0
-    private static let backgroundDegradedInterval: TimeInterval = 15.0
+    private nonisolated static let visibleSteadyInterval: TimeInterval = 4.0
+    private nonisolated static let visibleSteadyThreshold = 2
+    private nonisolated static let backgroundHealthyInterval: TimeInterval = 30.0
+    private nonisolated static let backgroundStoppedInterval: TimeInterval = 60.0
+    private nonisolated static let backgroundDegradedInterval: TimeInterval = 15.0
 
     init(storedConfig: FrpBarStoredConfig? = nil, configStore: ModuleConfigStore? = nil) {
         let resolvedStore = configStore ?? ModuleConfigStore(moduleID: FrpBarStoredConfig.moduleID)

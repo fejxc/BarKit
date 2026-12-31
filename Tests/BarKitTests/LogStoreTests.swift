@@ -126,7 +126,7 @@ final class LogStoreTests {
             if let text = try? String(contentsOf: url, encoding: .utf8), text.contains(substring) { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        #expect(false, Comment(rawValue: "等待落盘超时：\(url.lastPathComponent) 未包含「\(substring)」"))
+        #expect(Bool(false), Comment(rawValue: "等待落盘超时：\(url.lastPathComponent) 未包含「\(substring)」"))
     }
 
     // MARK: LogDiagnostics（修复建议纯函数）

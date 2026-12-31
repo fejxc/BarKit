@@ -40,7 +40,7 @@ final class EndpointResolverTests {
     @Test func testManualModeWithoutEndpointIsExplicitNone() {
         let resolved = EndpointResolver.resolve(profile: profile(mode: .manual, manual: nil), detection: detectedState)
         guard case .none(let reason) = resolved else {
-            return #expect(false, Comment(rawValue: "应为 none，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 none，实际 \(resolved)"))
         }
         #expect(reason.contains("手动"))
     }
@@ -48,7 +48,7 @@ final class EndpointResolverTests {
     @Test func testAutoPicksVerifiedEndpoint() {
         let resolved = EndpointResolver.resolve(profile: profile(), detection: detectedState)
         guard case .auto(let ep) = resolved else {
-            return #expect(false, Comment(rawValue: "应为 auto，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 auto，实际 \(resolved)"))
         }
         #expect(ep.port == 7897)
         #expect(ep.protocol == .http, Comment(rawValue: "默认首选 HTTP"))
@@ -60,7 +60,7 @@ final class EndpointResolverTests {
             detection: detectedState
         )
         guard case .auto(let ep) = resolved else {
-            return #expect(false, Comment(rawValue: "应为 auto，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 auto，实际 \(resolved)"))
         }
         #expect(ep.protocol == .socks5)
     }
@@ -71,7 +71,7 @@ final class EndpointResolverTests {
         state.candidates = state.candidates.map { ProxyCandidate(endpoint: $0.endpoint, capability: .failed) }
         let resolved = EndpointResolver.resolve(profile: profile(), detection: state)
         guard case .auto(let ep) = resolved else {
-            return #expect(false, Comment(rawValue: "应有回退候选，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "应有回退候选，实际 \(resolved)"))
         }
         #expect(ep.port == 7897, Comment(rawValue: "回退候选是回环端点，可用性由连接时实测决定"))
     }
@@ -86,14 +86,14 @@ final class EndpointResolverTests {
         ]
         let resolved = EndpointResolver.resolve(profile: profile(), detection: state)
         guard case .none = resolved else {
-            return #expect(false, Comment(rawValue: "非回环候选不得回退，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "非回环候选不得回退，实际 \(resolved)"))
         }
     }
 
     @Test func testNoCandidatesExplainsNotFound() {
         let resolved = EndpointResolver.resolve(profile: profile(), detection: ProxyDetectionState())
         guard case .none(let reason) = resolved else {
-            return #expect(false, Comment(rawValue: "应为 none，实际 \(resolved)"))
+            return #expect(Bool(false), Comment(rawValue: "应为 none，实际 \(resolved)"))
         }
         #expect(reason.contains("未发现"))
     }

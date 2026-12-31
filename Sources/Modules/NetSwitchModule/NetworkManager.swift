@@ -14,10 +14,9 @@ public enum NetSwitchShell {
         proc.standardError = pipe
         do {
             try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            _ = ProcessRunLimit.wait(proc, timeout: 10)
-            let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return (proc.terminationStatus, output)
+            let result = ProcessRunLimit.collect(proc, stdout: pipe, timeout: 10)
+            let output = String(data: result.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (proc.isRunning ? -1 : proc.terminationStatus, output)
         } catch {
             return (-1, error.localizedDescription)
         }

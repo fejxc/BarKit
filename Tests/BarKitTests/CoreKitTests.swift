@@ -4,6 +4,13 @@ import ModuleAPI
 import SwiftUI
 import Testing
 
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 @MainActor
 private final class StubModule: ToolModule {
     let id: String
@@ -198,20 +205,58 @@ struct CoreKitTests {
         #expect(!proc.isRunning)
     }
 
+    @Test("子进程输出收集：并发排空大输出不阻塞，超时及时终止")
+    func processRunLimitCollectsAndTimesOut() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "yes 0123456789 | head -c 200000"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        guard (try? proc.run()) != nil else { return }
+        let result = ProcessRunLimit.collect(proc, stdout: pipe, timeout: 5)
+        #expect(result.completed)
+        #expect(result.stdout.count == 200_000)
+        #expect(proc.terminationStatus == 0)
+
+        let streams = Process()
+        streams.executableURL = URL(fileURLWithPath: "/bin/sh")
+        streams.arguments = ["-c", "printf out; printf err >&2"]
+        let outPipe = Pipe(), errPipe = Pipe()
+        streams.standardOutput = outPipe
+        streams.standardError = errPipe
+        guard (try? streams.run()) != nil else { return }
+        let captured = ProcessRunLimit.collect(streams, stdout: outPipe, stderr: errPipe, timeout: 5)
+        #expect(captured.completed)
+        #expect(String(decoding: captured.stdout, as: UTF8.self) == "out")
+        #expect(String(decoding: captured.stderr, as: UTF8.self) == "err")
+
+        let hang = Process()
+        hang.executableURL = URL(fileURLWithPath: "/bin/sh")
+        hang.arguments = ["-c", "exec sleep 30"]
+        let hangPipe = Pipe()
+        hang.standardOutput = hangPipe
+        guard (try? hang.run()) != nil else { return }
+        let start = Date()
+        let timedOut = ProcessRunLimit.collect(hang, stdout: hangPipe, timeout: 0.3)
+        #expect(!timedOut.completed)
+        #expect(Date().timeIntervalSince(start) < 3)
+        #expect(!hang.isRunning)
+    }
+
     @Test("模块取消域统一取消任务并执行清理闭包")
     func cancellationScopeCancelsRegisteredWork() async {
         let scope = ModuleCancellationScope()
-        var handlerCalls = 0
-        scope.addCancelHandler { handlerCalls += 1 }
+        let handlerCalls = LockedCounter()
+        scope.addCancelHandler { handlerCalls.increment() }
         let task = Task.detached {
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             return
         }
         scope.add(task)
         scope.cancelAll()
-        #expect(handlerCalls == 1)
+        #expect(handlerCalls.value == 1)
         #expect(task.isCancelled)
         scope.cancelAll()
-        #expect(handlerCalls == 1)
+        #expect(handlerCalls.value == 1)
     }
 }

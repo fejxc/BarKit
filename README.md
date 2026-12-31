@@ -7,10 +7,17 @@
 ## 特性
 
 - **单一菜单栏图标**：`MenuBarExtra(.window)`，状态按已启用模块的最高健康等级聚合（`error > warning > checking > running > idle`），悬停 Tooltip 显示每个模块的一行摘要。
-- **380pt Popover**：顶部为「总览 + 各已启用模块」分段切换条与设置齿轮（`⌘,`）；总览页以卡片形式展示各模块关键状态与快捷操作。
+- **436pt Popover**：顶部为「总览 + 各已启用模块」分段切换条与设置齿轮（`⌘,`）；总览页以卡片形式展示各模块关键状态与快捷操作。
 - **统一的宿主设置**：模块开关、登录启动（`SMAppService`）、启动时自动检查更新，以及 GitHub Releases 更新（下载后校验 SHA-256 与代码签名再替换）。
 - **模块边界清晰**：各功能模块彼此零直接依赖，只依赖 `CoreKit` 与 `ModuleAPI`；跨模块联动通过 `CoreKit.SystemEventBus` 广播/订阅；关闭模块立即停止其后台任务与子进程并隐藏 UI。
 - **零第三方依赖**：纯 Swift 5.10+ / SwiftUI + AppKit，macOS 14+，仅需 Xcode Command Line Tools 即可 `swift build` / `swift test`，不引入 `.xcodeproj`。
+
+## 性能与资源
+
+- **零 fork 系统查询**：NetSwitch 直接解析 `preferences.plist`（按文件 mtime + size 缓存）读取网络位置与接口快照，仅在切换位置或写入配置时调用 `networksetup`。
+- **事件驱动与退避**：frpBar 后台托管时进程退出走事件回调、无管理接口时彻底停表，面板可见且状态稳定时轮询间隔自动退避；SSH 远端健康检查经 `ControlMaster` 复用已建隧道，避免周期性重新握手认证。
+- **日志管线**：脱敏用纯 Swift 字节级匹配（普通日志零分配直接返回），写入按 40ms / 128 条批量聚合、按模块单次落盘，退出前同步 flush。
+- **本地转发**：中继泵 256KB 缓冲 + `userInitiated` QoS，回环吞吐接近系统调用上限。
 
 ## 内置模块
 
@@ -41,7 +48,10 @@ bash scripts/install_app.sh
 ```bash
 cd BarKit
 
-# 单元测试（Swift Testing，168 个用例）
+# 一键质量门禁：静态检查 + 零警告单测 + Release 构建 + 签名校验（CI 与 pre-push hook 共用）
+bash scripts/verify.sh
+
+# 仅跑单元测试（Swift Testing，186 个用例）
 swift test --disable-sandbox        # 本机 sandbox-exec 不可用时需附 --disable-sandbox
 
 # 构建 build/BarKit.app（优先 BarKit Local Signing，不存在则 ad-hoc）
@@ -117,4 +127,4 @@ scripts/                    # 构建、签名、安装、DMG、Homebrew Tap 同�
 
 - 推送 `vX.Y.Z` 标签会触发 `.github/workflows/release.yml`：跑单测 → 构建 Universal DMG 与 SHA-256 → 创建 GitHub Release；如配置 `HOMEBREW_TAP_TOKEN` 会同步 `fejxc/homebrew-tap`。
 - 也可本地发布：`bash scripts/build_dmg.sh <version>`，上传产物后运行 `bash scripts/sync_tap.sh v<version>`。
-- `.github/workflows/ci.yml` 在推送 `master` 与 PR 时执行 `swift test --disable-sandbox`、`build_app.sh` 与签名校验。
+- `.github/workflows/ci.yml` 在推送 `master` 与 PR 时执行 `scripts/verify.sh`（静态检查 + 零警告单测 + Release 构建 + 签名校验），并额外在 Linux 上做脚本语法与模块边界静态门禁。

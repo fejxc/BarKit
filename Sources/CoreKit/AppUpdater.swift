@@ -236,8 +236,8 @@ public final class BarKitDMGInstaller: AppUpdateInstalling {
         let codesign = Process()
         codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         codesign.arguments = ["--verify", "--deep", "--strict", appURL.path]
-        codesign.standardOutput = Pipe()
-        codesign.standardError = Pipe()
+        codesign.standardOutput = FileHandle.nullDevice
+        codesign.standardError = FileHandle.nullDevice
         do { try codesign.run() } catch { return false }
         guard ProcessRunLimit.wait(codesign, timeout: 10) else { return false }
         return codesign.terminationStatus == 0
@@ -330,18 +330,11 @@ public final class BarKitDMGInstaller: AppUpdateInstalling {
         process.arguments = ["attach", "-nobrowse", "-readonly", dmg.path]
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(60)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        if process.isRunning {
-            process.terminate()
-            return nil
-        }
-        guard process.terminationStatus == 0 else { return nil }
-        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let result = ProcessRunLimit.collect(process, stdout: pipe, timeout: 60)
+        guard result.completed, process.terminationStatus == 0 else { return nil }
+        let output = String(decoding: result.stdout, as: UTF8.self)
         return output.split(separator: "\n").compactMap { line -> String? in
             guard let range = line.range(of: "/Volumes/") else { return nil }
             return line[range.lowerBound...].trimmingCharacters(in: .whitespacesAndNewlines)
