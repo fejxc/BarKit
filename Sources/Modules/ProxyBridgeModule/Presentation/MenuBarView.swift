@@ -93,41 +93,6 @@ struct MenuBarView: View {
         }
     }
 
-    /// 退出确认条：面板内联，不依赖系统对话框。
-    // MARK: 头部
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Palette.blue.opacity(0.12))
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Palette.blue)
-            }
-            .frame(width: 38, height: 38)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("ProxyBridge")
-                    .font(.title3.bold())
-                    .foregroundStyle(Palette.ink)
-                Text(L10n.t("SSH 反向代理管理"))
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-            }
-            Spacer(minLength: 0)
-            Button {
-                openSettingsFront(tab: .servers)
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Palette.muted)
-            }
-            .buttonStyle(.plain)
-            .help(L10n.t("打开设置"))
-            .accessibilityLabel(L10n.t("打开设置"))
-        }
-    }
-
     // MARK: 空状态（首次使用引导，UI-SPEC 2.3 的空状态替代）
 
     private var emptyState: some View {

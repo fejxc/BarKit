@@ -32,6 +32,7 @@ struct FrpLogView: View {
                 Button { onBack() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.plain)
                     .help("返回")
+                    .accessibilityLabel("返回")
                     .keyboardShortcut(.cancelAction)
                 Text("日志").font(.headline)
                 Spacer()
@@ -41,6 +42,7 @@ struct FrpLogView: View {
                 }
                 .buttonStyle(.borderless)
                 .help(autoScroll ? "自动滚到底部：已开启（点击暂停）" : "自动滚到底部：已暂停（点击开启）")
+                .accessibilityLabel(autoScroll ? "暂停自动滚动" : "开启自动滚动")
                 Button("清空") { clear() }
                     .controlSize(.small)
                     .disabled(logURL == nil || lines.isEmpty)
@@ -49,6 +51,7 @@ struct FrpLogView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("在 Finder 中显示")
+                .accessibilityLabel("在 Finder 中显示")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -58,6 +61,7 @@ struct FrpLogView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     TextField("筛选日志…", text: $filterText)
                         .textFieldStyle(.plain)
                         .font(.caption)
@@ -69,6 +73,7 @@ struct FrpLogView: View {
                         }
                         .buttonStyle(.plain)
                         .help("清除筛选")
+                        .accessibilityLabel("清除筛选")
                     }
                 }
                 .padding(.horizontal, 12)
@@ -98,7 +103,7 @@ struct FrpLogView: View {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(filteredLines.enumerated()), id: \.offset) { index, line in
                                 Text(line)
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.caption.monospaced())
                                     .foregroundStyle(lineColor(for: line))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)

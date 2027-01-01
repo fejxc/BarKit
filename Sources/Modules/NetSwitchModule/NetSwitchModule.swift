@@ -413,7 +413,7 @@ private struct NetSwitchOverviewRow: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(module.currentLocation)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -453,6 +453,7 @@ private struct NetSwitchOverviewRow: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("立即检测")
+                .accessibilityLabel("立即检测")
             }
         }
     }
@@ -478,9 +479,9 @@ private struct NetSwitchPanelView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(module.currentLocation)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.headline)
                                 Text(module.config.autoSwitchEnabled ? "自动切换开" : "自动切换关")
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(module.config.autoSwitchEnabled ? Color.accentColor : Color.secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -502,29 +503,12 @@ private struct NetSwitchPanelView: View {
                         .controlSize(.small)
                         .labelsHidden()
                         .help("自动切换网络位置")
+                        .accessibilityLabel("自动切换网络位置")
                     }
 
                     HStack(spacing: 6) {
                         ForEach(locations, id: \.self) { loc in
-                            let isCurrent = loc == module.currentLocation
-                            Button {
-                                module.switchToLocation(loc)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    if isCurrent {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                    }
-                                    Text(loc)
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(isCurrent ? Color.accentColor : Color.secondary.opacity(0.28))
-                            .foregroundStyle(isCurrent ? Color.white : Color.primary)
-                            .controlSize(.small)
-                            .disabled(isCurrent)
+                            locationControl(loc)
                         }
                         Button {
                             module.checkNow()
@@ -534,15 +518,10 @@ private struct NetSwitchPanelView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help("立即检测")
+                        .accessibilityLabel("立即检测")
                     }
                 }
-                .padding(12)
-                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
-                )
+                .moduleCard()
 
                 VStack(alignment: .leading, spacing: 7) {
                     Text("接口详情")
@@ -553,13 +532,7 @@ private struct NetSwitchPanelView: View {
                     infoRow("网关", value: module.snapshot.router)
                     infoRow("DNS", value: module.snapshot.dns)
                 }
-                .padding(12)
-                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
-                )
+                .moduleCard()
 
                 VStack(alignment: .leading, spacing: 6) {
                     let logs = module.contextLogText()
@@ -588,7 +561,7 @@ private struct NetSwitchPanelView: View {
 
                     ScrollView {
                         Text(logs.isEmpty ? "暂无日志" : logs)
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.caption.monospaced())
                             .foregroundStyle(logs.isEmpty ? .tertiary : .secondary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -598,18 +571,53 @@ private struct NetSwitchPanelView: View {
                     .background(Color.primary.opacity(0.04))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
-                .padding(12)
-                .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
-                )
+                .moduleCard()
             }
             .padding(12)
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: 460)
+    }
+
+    /// 位置分段控件：当前位置是「已选中」而非「禁用」——
+    /// 不再用 disabled 压暗当前项，而是与可切换项共用同一套尺寸度量，避免选中态反而更灰。
+    @ViewBuilder
+    private func locationControl(_ loc: String) -> some View {
+        let isCurrent = loc == module.currentLocation
+        let label = HStack(spacing: 4) {
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.caption2.weight(.bold))
+            }
+            Text(loc)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .font(.subheadline.weight(isCurrent ? .semibold : .regular))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .background(
+            isCurrent ? Color.accentColor : Color.secondary.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .foregroundStyle(isCurrent ? Color.white : Color.primary)
+
+        if isCurrent {
+            label
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(loc)，当前位置")
+                .accessibilityAddTraits(.isSelected)
+        } else {
+            Button {
+                module.switchToLocation(loc)
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .help("切换到 \(loc)")
+            .accessibilityLabel("切换到 \(loc)")
+        }
     }
 
     private func infoRow(_ label: String, value: String) -> some View {
@@ -619,7 +627,7 @@ private struct NetSwitchPanelView: View {
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Text(value.isEmpty ? "—" : value)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.subheadline.monospaced())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)

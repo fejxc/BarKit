@@ -72,6 +72,7 @@ struct FrpConfigEditorView: View {
             Button { handleBack() } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.plain)
                 .help(stage == .diff ? "返回修改" : "返回")
+                .accessibilityLabel(stage == .diff ? "返回修改" : "返回")
                 .keyboardShortcut(.cancelAction)
             VStack(alignment: .leading, spacing: 1) {
                 Text(headerTitle).font(.headline)
@@ -100,11 +101,13 @@ struct FrpConfigEditorView: View {
                 if let error = model.saveError {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .accessibilityHidden(true)
                         Text(error).font(.caption).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button { model.saveError = nil } label: { Image(systemName: "xmark") }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel("关闭错误提示")
                     }
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
@@ -119,7 +122,8 @@ struct FrpConfigEditorView: View {
             }
             .padding(14)
         }
-        .frame(height: 470)
+        // 自适应宿主高度（设置窗口约 500pt 高，固定 470 会连带标题栏溢出被裁）。
+        .frame(minHeight: 260, maxHeight: 470)
     }
 
     private var serverSection: some View {
@@ -156,6 +160,7 @@ struct FrpConfigEditorView: View {
                 Spacer()
                 Button { addProxy() } label: { Image(systemName: "plus") }
                     .help("添加代理")
+                    .accessibilityLabel("添加代理")
                     .buttonStyle(.borderless)
                     .disabled(!model.isLoaded)
             }
@@ -184,6 +189,7 @@ struct FrpConfigEditorView: View {
                 Spacer()
                 Button { addVisitor() } label: { Image(systemName: "plus") }
                     .help("添加 visitor")
+                    .accessibilityLabel("添加 visitor")
                     .buttonStyle(.borderless)
                     .disabled(!model.isLoaded)
             }

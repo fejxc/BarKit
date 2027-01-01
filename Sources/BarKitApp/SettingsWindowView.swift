@@ -41,7 +41,7 @@ struct SettingsWindowView: View {
             }
             .frame(minWidth: 440, minHeight: 320)
         }
-        .frame(width: 720, height: 480)
+        .frame(minWidth: 780, idealWidth: 900, minHeight: 520, idealHeight: 600)
         .onChange(of: registry.enabledModules.map(\.id)) { _, ids in
             if selection != SectionID.general && !ids.contains(selection) {
                 selection = SectionID.general
@@ -101,6 +101,7 @@ struct SettingsWindowView: View {
                     ))
                     .labelsHidden()
                     .disabled(loginState == .unavailable)
+                    .accessibilityLabel("登录时自动启动")
                 }
             }
 

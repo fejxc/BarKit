@@ -84,6 +84,7 @@ struct LogsView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
+                        .accessibilityHidden(true)
                     TextField(L10n.t("搜索日志…"), text: $searchText)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
@@ -201,7 +202,7 @@ struct LogsView: View {
         let collapsible = LogDiagnostics.needsCollapse(entry.message) || hint != nil
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(Self.timeFormatter.string(from: entry.timestamp))
-                .font(.system(size: 11, design: .monospaced))
+                .font(.subheadline.monospaced())
                 .foregroundStyle(Palette.muted.opacity(0.8))
             VStack(alignment: .leading, spacing: 6) {
                 Text(entry.message)
@@ -253,6 +254,7 @@ struct LogsView: View {
             Image(systemName: "wrench.and.screwdriver")
                 .font(.caption)
                 .foregroundStyle(tone)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(hint.title)
                     .font(.footnote.weight(.semibold))

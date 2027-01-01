@@ -13,6 +13,7 @@ struct FrpSettingsView: View {
                 Button { onBack() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.plain)
                     .help("返回")
+                    .accessibilityLabel("返回")
                     .keyboardShortcut(.cancelAction)
                 Text("设置").font(.headline)
                 Spacer()
@@ -74,6 +75,7 @@ struct FrpSettingsView: View {
                     Spacer()
                     Button { reveal(monitor.configPath) } label: { Image(systemName: "folder") }
                         .help("在 Finder 中显示")
+                        .accessibilityLabel("在 Finder 中显示")
                         .disabled(monitor.configPath.isEmpty)
                 }
                 .controlSize(.small)

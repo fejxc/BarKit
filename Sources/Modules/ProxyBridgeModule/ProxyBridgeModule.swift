@@ -204,7 +204,7 @@ public final class ProxyBridgeToolModule: ToolModule, ObservableObject {
         AnyView(
             Group {
                 if let viewModel {
-                    SettingsView().environment(viewModel)
+                    SettingsView(embedded: true).environment(viewModel)
                 } else {
                     Text("ProxyBridge 已关闭").font(.caption).foregroundStyle(.secondary)
                 }

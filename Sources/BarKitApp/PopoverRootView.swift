@@ -41,13 +41,14 @@ struct PopoverRootView: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 2) {
-                tabButton(id: "overview", title: "总览", symbol: "square.grid.2x2", dotColor: nil)
+                tabButton(id: "overview", title: "总览", symbol: "square.grid.2x2", dotColor: nil, healthText: nil)
                 ForEach(enabledModules, id: \.id) { module in
                     tabButton(
                         id: module.id,
                         title: module.displayName,
                         symbol: module.symbolName,
-                        dotColor: tabDotColor(for: module.health)
+                        dotColor: tabDotColor(for: module.health),
+                        healthText: module.health.displayName
                     )
                 }
             }
@@ -76,6 +77,7 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .help(updater.availableUpdate != nil ? "设置 · 有新版本可用 (⌘,)" : "设置 (⌘,)")
+            .accessibilityLabel(updater.availableUpdate != nil ? "设置，有新版本可用" : "设置")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -92,16 +94,16 @@ struct PopoverRootView: View {
         }
     }
 
-    private func tabButton(id: String, title: String, symbol: String, dotColor: Color?) -> some View {
+    private func tabButton(id: String, title: String, symbol: String, dotColor: Color?, healthText: String?) -> some View {
         let isSelected = selectedTab == id
         return Button {
             selectedTab = id
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
                 Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 if let dotColor, !isSelected {
@@ -121,6 +123,8 @@ struct PopoverRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(healthText.map { "\(title)，\($0)" } ?? title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var overviewPage: some View {
@@ -189,7 +193,7 @@ struct PopoverRootView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Text(overviewSummaryText)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
                 healthPill(registry.aggregateHealth)
@@ -204,8 +208,9 @@ struct PopoverRootView: View {
             if enabledModules.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "puzzlepiece.extension")
-                        .font(.system(size: 26))
+                        .font(.largeTitle)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                     Text("尚未启用任何模块")
                         .font(.subheadline.weight(.medium))
                     Text("打开设置（⌘,）可启用已注册的功能模块。")
@@ -289,7 +294,7 @@ struct PopoverRootView: View {
                 .fill(health.color)
                 .frame(width: 6, height: 6)
             Text(health.displayName)
-                .font(.system(size: 11, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(health == .idle ? Color.secondary : health.color)
         }
         .padding(.horizontal, 8)
@@ -313,13 +318,14 @@ private struct OverviewModuleCard: View {
                         RoundedRectangle(cornerRadius: 6)
                             .fill(module.health.color.opacity(module.health == .idle ? 0.1 : 0.14))
                         Image(systemName: module.symbolName)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(module.health == .idle ? Color.accentColor : module.health.color)
                     }
                     .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
 
                     Text(module.displayName)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.callout.weight(.semibold))
                         .foregroundStyle(.primary)
 
                     Spacer()
@@ -328,8 +334,9 @@ private struct OverviewModuleCard: View {
                         Circle()
                             .fill(module.health.color)
                             .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
                         Text(module.health.displayName)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(module.health == .idle ? Color.secondary : module.health.color)
                     }
                     .padding(.horizontal, 7)
@@ -338,28 +345,21 @@ private struct OverviewModuleCard: View {
                     .clipShape(Capsule())
 
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(isHeaderHovered ? .primary : .tertiary)
                         .offset(x: isHeaderHovered ? 1 : 0)
                         .animation(.easeOut(duration: 0.12), value: isHeaderHovered)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { isHeaderHovered = $0 }
+            .accessibilityLabel("\(module.displayName)，\(module.health.displayName)")
+            .accessibilityHint("打开模块面板")
 
             module.makeOverviewRow()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.84))
-        .clipShape(RoundedRectangle(cornerRadius: 11))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(
-                    Color.primary.opacity(isHeaderHovered ? 0.14 : 0.075),
-                    lineWidth: 0.75
-                )
-        )
+        .moduleCard(borderOpacity: isHeaderHovered ? 0.14 : 0.075)
     }
 }

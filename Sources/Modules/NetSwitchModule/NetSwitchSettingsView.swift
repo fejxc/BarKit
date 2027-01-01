@@ -111,7 +111,8 @@ struct NetSwitchSettingsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(width: 490, height: 620)
+        // 尺寸由宿主设置窗口决定：此前固定 490×620 会在 480 高的窗口里被裁掉底部保存栏。
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             refreshLog()
             let mgr = manager

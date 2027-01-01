@@ -1,11 +1,22 @@
 import SwiftUI
 
-/// 设置窗口（约 960×680）：系统 NavigationSplitView 双栏 + 五个分区，概览为首页（原型 02）。
+/// ProxyBridge 设置：独立窗口下用系统 NavigationSplitView 双栏 + 五个分区，概览为首页（原型 02）。
+/// 嵌入宿主设置窗口（`embedded = true`）时去掉第二层侧栏与固定最小尺寸，
+/// 改为顶部横排分区切换——避免嵌套 NavigationSplitView 撑破父窗口导致裁切。
 @MainActor
 struct SettingsView: View {
     @Environment(AppViewModel.self) private var model
+    var embedded: Bool = false
 
     var body: some View {
+        if embedded {
+            embeddedBody
+        } else {
+            standaloneBody
+        }
+    }
+
+    private var standaloneBody: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
@@ -14,6 +25,40 @@ struct SettingsView: View {
         }
         .frame(minWidth: 860, minHeight: 600)
         .preferredColorScheme(nil) // 跟随系统深浅色
+    }
+
+    private var embeddedBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Picker(L10n.t("设置分区"), selection: tabBinding) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 460)
+                Spacer(minLength: 8)
+                StatusTag(text: model.overallPresentation.title, tone: model.overallPresentation.tone)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
+            .background(Palette.background)
+            Divider()
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.background)
+    }
+
+    private var tabBinding: Binding<SettingsTab> {
+        Binding(
+            get: { model.settingsTab },
+            set: { newValue in
+                guard newValue != model.settingsTab else { return }
+                model.settingsTab = newValue
+            }
+        )
     }
 
     // MARK: 侧栏（原生 List：半透明侧栏材质 + 系统选中态）
@@ -107,7 +152,9 @@ struct SettingsView: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                titleBar
+                if !embedded {
+                    titleBar
+                }
                 // 密码请求卡放在设置窗口顶部：面板关闭时用户也不会错过
                 if model.pendingPasswordProfileId != nil {
                     PasswordPromptCard()

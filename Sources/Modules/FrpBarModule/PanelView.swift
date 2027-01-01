@@ -54,6 +54,7 @@ struct FrpPanelView: View {
             Circle()
                 .fill(FrpStatusColor.of(monitor.state))
                 .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("frpc").font(.system(.headline, design: .rounded))
@@ -144,13 +145,14 @@ struct FrpPanelView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
                         .help("关闭")
+                        .accessibilityLabel("关闭提示")
                 }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.1)))
             }
             if monitor.isManaged, let line = monitor.lastLogLine {
                 Text(line)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.caption2.monospaced())
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)
                     .truncationMode(.middle)
@@ -301,6 +303,7 @@ struct ProxyRow: View {
                 .foregroundStyle(proxy.isVisitor ? Color.purple : Color.accentColor)
                 .frame(width: 16)
                 .padding(.top, 1)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(proxy.name)
@@ -339,6 +342,7 @@ struct ProxyRow: View {
                             }
                             .buttonStyle(.borderless)
                             .help(copied ? "已复制" : (proxy.isVisitor ? "复制本地地址" : "复制远程地址"))
+                            .accessibilityLabel(copied ? "已复制" : (proxy.isVisitor ? "复制本地地址" : "复制远程地址"))
                         }
                     }
                 }
