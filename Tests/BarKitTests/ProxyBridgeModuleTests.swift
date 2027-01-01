@@ -22,6 +22,25 @@ final class ProxyBridgeModuleTests {
         #expect(ProxyBridgeHealthMapper.health(for: [.connected, .degraded, .error]) == .error)
     }
 
+    @Test("健康检查稳态退避：连续通过后放宽到 2/4 倍并以封顶收敛")
+    func healthCheckSteadyBackoff() {
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 0) == 1)
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 1) == 1)
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 2) == 2)
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 4) == 2)
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 5) == 4)
+        #expect(ManagedTunnelService.healthBackoffMultiplier(stableChecks: 8) == 4)
+
+        // 默认 30s 本地 / 60s 远端：1x → 2x → 4x
+        #expect(ManagedTunnelService.backoffInterval(base: 30, stableChecks: 0, cap: 240) == 30)
+        #expect(ManagedTunnelService.backoffInterval(base: 30, stableChecks: 2, cap: 240) == 60)
+        #expect(ManagedTunnelService.backoffInterval(base: 30, stableChecks: 5, cap: 240) == 120)
+        #expect(ManagedTunnelService.backoffInterval(base: 60, stableChecks: 5, cap: 600) == 240)
+        // 低电量翻倍后再退避仍受上限约束
+        #expect(ManagedTunnelService.backoffInterval(base: 120, stableChecks: 5, cap: 240) == 240)
+        #expect(ManagedTunnelService.backoffInterval(base: 600, stableChecks: 5, cap: 600) == 600)
+    }
+
     @Test("模式徽章与复制代理命令使用真实字段")
     func testModeBadgeAndCopyCommand() {
         var profile = ServerProfile(name: "srv", host: "example.com", sshPort: 2222,

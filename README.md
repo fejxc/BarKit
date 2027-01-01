@@ -15,7 +15,8 @@
 ## 性能与资源
 
 - **零 fork 系统查询**：NetSwitch 直接解析 `preferences.plist`（按文件 mtime + size 缓存）读取网络位置与接口快照，仅在切换位置或写入配置时调用 `networksetup`；稳态网关校验优先读取内核 ARP 表（`sysctl NET_RT_FLAGS`），MAC 命中即零 fork 判定，未命中或不符时回退 `ping` + `arp` 实测。
-- **事件驱动与退避**：frpBar 后台托管时进程退出走事件回调、无管理接口时彻底停表，面板可见且状态稳定时轮询间隔自动退避；SSH 远端健康检查经 `ControlMaster` 复用已建隧道，避免周期性重新握手认证。
+- **事件驱动与退避**：frpBar 后台托管时进程退出走事件回调、无管理接口时彻底停表，面板可见且状态稳定时轮询间隔自动退避（2s→4s），面板关闭时健康/停止态分别放缓到 60s/120s；SSH 远端健康检查经 `ControlMaster` 复用已建隧道，避免周期性重新握手认证，且隧道连续保持健康时检查周期自动放宽到最多 4 倍（本地 30s→120s、远端 60s→240s，上限 240s/600s），任何降级、失败或系统事件立即回落到基础周期；低电量模式下所有周期再翻倍。
+- **低唤醒等待**：子进程等待按 2ms→50ms 递进退避轮询（长时间探测每秒唤醒从 100 次降到约 20 次），回环流量统计在空闲时暂停定时器。
 - **日志管线**：脱敏用纯 Swift 字节级匹配（普通日志零分配直接返回），写入按 40ms / 128 条批量聚合、按模块单次落盘，退出前同步 flush。
 - **本地转发**：中继泵 256KB 缓冲 + `userInitiated` QoS，回环吞吐接近系统调用上限。
 
@@ -51,7 +52,7 @@ cd BarKit
 # 一键质量门禁：静态检查 + 零警告单测 + Release 构建 + 签名校验（CI 与 pre-push hook 共用）
 bash scripts/verify.sh
 
-# 仅跑单元测试（Swift Testing，196 个用例）
+# 仅跑单元测试（Swift Testing，199 个用例）
 swift test --disable-sandbox        # 本机 sandbox-exec 不可用时需附 --disable-sandbox
 
 # 构建 build/BarKit.app（优先 BarKit Local Signing，不存在则 ad-hoc）

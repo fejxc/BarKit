@@ -91,6 +91,8 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
     private var debouncer = NetSwitchDebouncer()
     private var isChecking = false
     private var lastCommandFailed = false
+    /// 上次通知宿主的状态指纹：摘要与健康度都没变时不再触发宿主重算（减少无谓刷新）。
+    private var lastNotifiedStatus: (health: ModuleHealth, summary: String)?
 
     public init(context: CoreContext? = nil, manager: NetSwitchNetworkManager? = nil, store: ModuleConfigStore? = nil) {
         self.manager = manager ?? NetSwitchNetworkManager()
@@ -114,6 +116,7 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         debouncer.cooldownSeconds = config.cooldownSeconds
         lastCommandFailed = false
         health = .idle
+        lastNotifiedStatus = nil
         updateSummary()
         context.logStore.append("NetSwitch 已启动", level: .info, moduleID: id)
         eventToken = context.eventBus.subscribe(owner: self) { [weak self] event in
@@ -136,6 +139,7 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         isChecking = false
         health = .disabled
         statusSummary = "已关闭"
+        lastNotifiedStatus = (.disabled, "已关闭")
         notifier?.notify()
     }
 
@@ -373,7 +377,11 @@ public final class NetSwitchToolModule: ToolModule, ObservableObject {
         if statusSummary != nextSummary {
             statusSummary = nextSummary
         }
-        context?.statusNotifier.notify()
+        let digest = (health, statusSummary)
+        if lastNotifiedStatus?.health != digest.0 || lastNotifiedStatus?.summary != digest.1 {
+            lastNotifiedStatus = digest
+            context?.statusNotifier.notify()
+        }
     }
 
     private func log(_ message: String, level: LogLevel) {

@@ -3,30 +3,43 @@ import Foundation
 
 /// 有界等待与输出收集：避免异常子进程（GUI 弹窗、等待 stdin、写满管道）永久挂起调用方。
 public enum ProcessRunLimit {
+    /// 轮询等待的退避间隔：短命令保持低延迟（2ms 起），长等待逐步放宽到 50ms 上限——
+    /// 挂起的 curl / ssh 从每秒 100 次唤醒降到约 20 次，超时判定精度仍在 50ms 内。
+    public static func pollDelay(attempt: Int) -> TimeInterval {
+        let capped = min(max(attempt, 0), 6)
+        return min(0.05, 0.002 * Double(1 << capped))
+    }
+
     /// 等待 `process` 在 `timeout` 秒内退出；超时则终止子进程（必要时 SIGKILL）并返回 false。
     ///
     /// 采用短间隔轮询而非 `terminationHandler`：后者若在进程已退出后才注册会丢失回调，
-    /// 导致等待方空等到超时。
+    /// 导致等待方空等到超时。轮询间隔按 `pollDelay` 递增退避，降低长等待的 CPU 唤醒能耗。
     @discardableResult
     public static func wait(_ process: Process, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
+        var pollAttempt = 0
         while process.isRunning {
             if Date() >= deadline {
                 process.terminate()
                 let killDeadline = Date().addingTimeInterval(1.0)
+                var killAttempt = 0
                 while process.isRunning && Date() < killDeadline {
-                    Thread.sleep(forTimeInterval: 0.01)
+                    Thread.sleep(forTimeInterval: pollDelay(attempt: killAttempt))
+                    killAttempt += 1
                 }
                 if process.isRunning {
                     kill(process.processIdentifier, SIGKILL)
                     let reapDeadline = Date().addingTimeInterval(1.0)
+                    var reapAttempt = 0
                     while process.isRunning && Date() < reapDeadline {
-                        Thread.sleep(forTimeInterval: 0.01)
+                        Thread.sleep(forTimeInterval: pollDelay(attempt: reapAttempt))
+                        reapAttempt += 1
                     }
                 }
                 return false
             }
-            Thread.sleep(forTimeInterval: 0.01)
+            Thread.sleep(forTimeInterval: pollDelay(attempt: pollAttempt))
+            pollAttempt += 1
         }
         return true
     }

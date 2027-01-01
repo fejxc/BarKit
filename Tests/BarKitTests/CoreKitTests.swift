@@ -195,6 +195,17 @@ struct CoreKitTests {
         #expect(store.load(PartialConfig.self, default: PartialConfig(name: "fallback", enabled: false)).name == "fallback")
     }
 
+    @Test("子进程等待轮询间隔退避并封顶")
+    func processRunLimitPollDelayBacksOff() {
+        // 2ms → 4 → 8 → 16 → 32 → 50ms 上限；负数与超大 attempt 都安全夹取
+        #expect(ProcessRunLimit.pollDelay(attempt: 0) == 0.002)
+        #expect(ProcessRunLimit.pollDelay(attempt: 1) == 0.004)
+        #expect(ProcessRunLimit.pollDelay(attempt: 4) == 0.032)
+        #expect(ProcessRunLimit.pollDelay(attempt: 5) == 0.05)
+        #expect(ProcessRunLimit.pollDelay(attempt: 64) == 0.05)
+        #expect(ProcessRunLimit.pollDelay(attempt: -3) == 0.002)
+    }
+
     @Test("子进程等待具备超时保护")
     func processRunLimitTerminatesHangingChild() {
         let proc = Process()

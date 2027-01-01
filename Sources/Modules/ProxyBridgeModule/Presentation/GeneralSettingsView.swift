@@ -37,7 +37,7 @@ struct GeneralSettingsView: View {
                     Divider()
                     settingRow(
                         title: L10n.t("远端健康检查间隔"),
-                        subtitle: L10n.t("定期在服务器上通过 curl 验证代理，每次只运行一个探测。")
+                        subtitle: L10n.t("定期在服务器上通过 curl 验证代理，每次只运行一个探测。连接持续稳定时自动放慢到最多 4 倍以省电，异常时立即恢复。")
                     ) {
                         Picker(L10n.t("间隔"), selection: remoteIntervalBinding) {
                             ForEach(AppSettings.allowedRemoteIntervals, id: \.self) { seconds in
@@ -50,7 +50,7 @@ struct GeneralSettingsView: View {
                     Divider()
                     settingRow(
                         title: L10n.t("本地轻量检查间隔"),
-                        subtitle: L10n.t("定期验证当前隧道使用的本地代理，不登录远端。")
+                        subtitle: L10n.t("定期验证当前隧道使用的本地代理，不登录远端。连接持续稳定时自动放慢到最多 4 倍以省电，异常时立即恢复。")
                     ) {
                         Picker(L10n.t("间隔"), selection: localIntervalBinding) {
                             ForEach(AppSettings.allowedLocalIntervals, id: \.self) { seconds in

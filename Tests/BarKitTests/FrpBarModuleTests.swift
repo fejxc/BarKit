@@ -67,6 +67,21 @@ struct FrpBarModuleTests {
         #expect(FrpMonitor.visiblePollInterval(state: .serverUnreachable, stablePolls: 5) == 2.0)
     }
 
+    @Test("后台轮询：健康 60s、停止 120s、降级 15s，低电量模式翻倍")
+    func backgroundPollingIntervals() {
+        #expect(FrpMonitor.backgroundPollInterval(state: .runningOK, lowPowerMode: false) == 60.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .runningNoAdmin, lowPowerMode: false) == 60.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .stopped, lowPowerMode: false) == 120.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .configError, lowPowerMode: false) == 120.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .runningWithError, lowPowerMode: false) == 15.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .serverUnreachable, lowPowerMode: false) == 15.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .adminAuthFailed, lowPowerMode: false) == 15.0)
+        // 低电量模式：健康/停止/降级全部翻倍，进一步减少后台唤醒
+        #expect(FrpMonitor.backgroundPollInterval(state: .runningOK, lowPowerMode: true) == 120.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .stopped, lowPowerMode: true) == 240.0)
+        #expect(FrpMonitor.backgroundPollInterval(state: .runningWithError, lowPowerMode: true) == 30.0)
+    }
+
     @Test("模块启停订阅系统事件并在 stop 时处理 frpc 退出")
     func lifecycleAndSystemEvents() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-frp-\(UUID().uuidString)", isDirectory: true)

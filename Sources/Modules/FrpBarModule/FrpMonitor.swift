@@ -126,8 +126,9 @@ final class FrpMonitor: ObservableObject {
     /// 面板可见但连续无变化时的稳态间隔：降低常驻唤醒与管理接口请求频率。
     private nonisolated static let visibleSteadyInterval: TimeInterval = 4.0
     private nonisolated static let visibleSteadyThreshold = 2
-    private nonisolated static let backgroundHealthyInterval: TimeInterval = 30.0
-    private nonisolated static let backgroundStoppedInterval: TimeInterval = 60.0
+    /// 后台（面板关闭）时的轮询间隔：健康/停止态尽量稀疏，只在降级时保持较短间隔以尽快发现问题。
+    private nonisolated static let backgroundHealthyInterval: TimeInterval = 60.0
+    private nonisolated static let backgroundStoppedInterval: TimeInterval = 120.0
     private nonisolated static let backgroundDegradedInterval: TimeInterval = 15.0
 
     init(storedConfig: FrpBarStoredConfig? = nil, configStore: ModuleConfigStore? = nil) {
@@ -211,6 +212,19 @@ final class FrpMonitor: ObservableObject {
         return visibleFastInterval
     }
 
+    /// 后台（面板关闭）时的轮询间隔：健康态 60s、停止态 120s、降级态 15s；低电量模式翻倍。
+    nonisolated static func backgroundPollInterval(state: OverallState, lowPowerMode: Bool) -> TimeInterval {
+        let multiplier: Double = lowPowerMode ? 2.0 : 1.0
+        switch state {
+        case .runningOK, .runningNoAdmin:
+            return backgroundHealthyInterval * multiplier
+        case .stopped, .configError:
+            return backgroundStoppedInterval * multiplier
+        case .runningWithError, .serverUnreachable, .adminAuthFailed, .unknown, .starting:
+            return backgroundDegradedInterval * multiplier
+        }
+    }
+
     private func desiredPollInterval() -> TimeInterval? {
         guard !isSystemSleeping, let config else { return nil }
         if isPanelVisible {
@@ -223,15 +237,7 @@ final class FrpMonitor: ObservableObject {
         if state == .runningNoAdmin, config.adminAPI == nil, processes.isManagedRunning {
             return nil
         }
-        let multiplier: Double = ProcessInfo.processInfo.isLowPowerModeEnabled ? 2.0 : 1.0
-        switch state {
-        case .runningOK, .runningNoAdmin:
-            return Self.backgroundHealthyInterval * multiplier
-        case .stopped, .configError:
-            return Self.backgroundStoppedInterval * multiplier
-        case .runningWithError, .serverUnreachable, .adminAuthFailed, .unknown, .starting:
-            return Self.backgroundDegradedInterval * multiplier
-        }
+        return Self.backgroundPollInterval(state: state, lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
 
     private func reschedulePolling() {

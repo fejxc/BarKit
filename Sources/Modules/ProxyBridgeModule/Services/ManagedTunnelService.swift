@@ -27,6 +27,7 @@ final class ManagedTunnelService: TunnelService {
         var generation = UUID()                        // 会话代际（取消旧排程用）
         var attempts = 0                               // 退避重试计数
         var connectedAt: Date?                         // 连接稳定起点（60 秒后重置退避）
+        var stableChecks = 0                           // 连续健康检查通过的次数（稳态退避用）
         var localDue: Date?                            // 下次本地健康检查时点
         var remoteDue: Date?                           // 下次远端健康检查时点
         var conflictSince: Date?                       // 首次检测到端口冲突的时间（限时重试窗口起点）
@@ -50,6 +51,26 @@ final class ManagedTunnelService: TunnelService {
     var monitorTickSeconds: Double = 1
     var localIntervalOverride: Double?
     var remoteIntervalOverride: Double?
+
+    /// 稳态退避的档位：连续健康检查 ≥2 次放宽到 2 倍，≥5 次放宽到 4 倍。
+    private static let stableDoubleThreshold = 2
+    private static let stableQuadrupleThreshold = 5
+    private static let maximumStableChecks = 8
+    /// 稳态退避的间隔上限（秒）：再稳定也不低于该探测频率，保证故障发现时延可控。
+    private static let maximumLocalInterval: Double = 240
+    private static let maximumRemoteInterval: Double = 600
+
+    /// 连续健康检查通过后的间隔倍率。任何失败、降级或系统事件都会把计数清零并回落到 1 倍。
+    static func healthBackoffMultiplier(stableChecks: Int) -> Double {
+        if stableChecks >= stableQuadrupleThreshold { return 4 }
+        if stableChecks >= stableDoubleThreshold { return 2 }
+        return 1
+    }
+
+    /// 把基础周期按稳态档位放宽，并以 `cap` 封顶（上限同时覆盖低电量模式的翻倍）。
+    static func backoffInterval(base: Double, stableChecks: Int, cap: Double) -> Double {
+        min(cap, base * healthBackoffMultiplier(stableChecks: stableChecks))
+    }
     var wakeDelaySeconds: Double = 2
     /// 远端端口冲突的自动重试窗口（秒）：旧 sshd 释放端口通常需要 1–3 分钟；
     /// 窗口过后仍冲突视为真实占用/禁转发，停止重试转为终态指引。测试注入更短值。
@@ -118,6 +139,7 @@ final class ManagedTunnelService: TunnelService {
         policies[id, default: .init()].generation = UUID()
         policies[id, default: .init()].attempts = 0
         policies[id]?.connectedAt = nil
+        policies[id]?.stableChecks = 0
         policies[id]?.localDue = nil
         policies[id]?.remoteDue = nil
         policies[id]?.conflictSince = nil // 新的连接意图：端口冲突窗口重新计时
@@ -169,6 +191,7 @@ final class ManagedTunnelService: TunnelService {
         self.settings = settings.sanitized
         let now = Date()
         for id in desired.keys {
+            policies[id, default: .init()].stableChecks = 0
             policies[id, default: .init()].localDue = now.addingTimeInterval(localInterval)
             policies[id, default: .init()].remoteDue = now.addingTimeInterval(remoteInterval)
         }
@@ -212,6 +235,8 @@ final class ManagedTunnelService: TunnelService {
 
     func runHealthCheck(profileID: UUID) {
         guard !sleeping else { return }
+        // 手动 / 事件触发的检查：回到基础周期与初始退避档位，确保变化后立即密切观察
+        policies[profileID, default: .init()].stableChecks = 0
         policies[profileID, default: .init()].localDue = Date().addingTimeInterval(localInterval)
         policies[profileID, default: .init()].remoteDue = Date().addingTimeInterval(remoteInterval)
         underlying.runHealthCheck(profileID: profileID)
@@ -259,6 +284,7 @@ final class ManagedTunnelService: TunnelService {
         for id in desired.keys {
             policies[id]?.attempts = 0
             policies[id]?.connectedAt = nil
+            policies[id]?.stableChecks = 0
             policies[id]?.conflictSince = nil
             policies[id]?.businessRecoveryAttempts = []
             policies[id]?.lastBusinessRecoveryAt = nil
@@ -343,6 +369,7 @@ final class ManagedTunnelService: TunnelService {
         policies[id, default: .init()].generation = UUID()
         policies[id, default: .init()].attempts = 0
         policies[id]?.connectedAt = nil
+        policies[id]?.stableChecks = 0
         policies[id]?.localDue = nil
         policies[id]?.remoteDue = nil
         policies[id]?.budgetExhaustedAnnounced = false
@@ -384,6 +411,26 @@ final class ManagedTunnelService: TunnelService {
         return Double(settings.remoteCheckIntervalSeconds) * lowPowerMultiplier
     }
 
+    /// 生效的本地检查周期：连接稳定期按连续健康次数退避（30s → 60s → 120s，上限 240s）。
+    private func effectiveLocalInterval(for id: UUID) -> Double {
+        guard localIntervalOverride == nil else { return localInterval }
+        return Self.backoffInterval(
+            base: localInterval,
+            stableChecks: policies[id]?.stableChecks ?? 0,
+            cap: Self.maximumLocalInterval
+        )
+    }
+
+    /// 生效的远端检查周期：稳定期退避（60s → 120s → 240s，上限 600s）。
+    private func effectiveRemoteInterval(for id: UUID) -> Double {
+        guard remoteIntervalOverride == nil else { return remoteInterval }
+        return Self.backoffInterval(
+            base: remoteInterval,
+            stableChecks: policies[id]?.stableChecks ?? 0,
+            cap: Self.maximumRemoteInterval
+        )
+    }
+
     private func receive(_ event: TunnelEvent) {
         if case .traffic = event { onEvent?(event); return }
         guard !suppressEvents else { return }
@@ -410,6 +457,7 @@ final class ManagedTunnelService: TunnelService {
         }
         recoveryHistory[id] = decorated.recoveryHistory
         snapshots[id] = decorated
+        updateHealthStability(id: id, snapshot: decorated)
         onEvent?(.snapshot(decorated))
         guard let configuration = desired[id], !sleeping else { return }
         if snapshot.phase == .connected || (snapshot.phase == .degraded && snapshot.sshProcessRunning) {
@@ -697,13 +745,40 @@ final class ManagedTunnelService: TunnelService {
                 policies[id, default: .init()].attempts = 0
             }
             if now >= policies[id]?.remoteDue ?? .distantFuture {
-                policies[id, default: .init()].remoteDue = now.addingTimeInterval(remoteInterval)
-                policies[id, default: .init()].localDue = now.addingTimeInterval(localInterval)
+                policies[id, default: .init()].remoteDue = now.addingTimeInterval(effectiveRemoteInterval(for: id))
+                policies[id, default: .init()].localDue = now.addingTimeInterval(effectiveLocalInterval(for: id))
                 underlying.runHealthCheck(profileID: id)
             } else if now >= policies[id]?.localDue ?? .distantFuture {
-                policies[id, default: .init()].localDue = now.addingTimeInterval(localInterval)
+                policies[id, default: .init()].localDue = now.addingTimeInterval(effectiveLocalInterval(for: id))
                 underlying.runLocalHealthCheck(profileID: id)
             }
         }
+    }
+
+    /// 稳态退避计数：仅「已连接、SSH 进程存活、本地/远端验证通过且无连续失败」的健康快照累加；
+    /// 一旦出现任何偏离（降级、失败、重连、断开）立即清零，并把已排的下一次检查拉回基础周期，
+    /// 保证异常期间仍按用户设定的周期快速发现与恢复。
+    private func updateHealthStability(id: UUID, snapshot: TunnelSnapshot) {
+        // 只处理仍有期望配置的 profile：已断开/已移除的过期快照不得复活策略条目
+        guard desired[id] != nil, !sleeping else { return }
+        let healthy = snapshot.phase == .connected
+            && snapshot.sshProcessRunning
+            && snapshot.remoteProbeVerified == true
+            && snapshot.localProxyVerified != false
+            && snapshot.consecutiveRemoteFailures == 0
+        if healthy {
+            let current = policies[id]?.stableChecks ?? 0
+            if current < Self.maximumStableChecks {
+                policies[id, default: .init()].stableChecks = current + 1
+            }
+            return
+        }
+        guard (policies[id]?.stableChecks ?? 0) > 0 else { return }
+        policies[id]?.stableChecks = 0
+        let now = Date()
+        let localBase = now.addingTimeInterval(localInterval)
+        let remoteBase = now.addingTimeInterval(remoteInterval)
+        if let due = policies[id]?.localDue, due > localBase { policies[id]?.localDue = localBase }
+        if let due = policies[id]?.remoteDue, due > remoteBase { policies[id]?.remoteDue = remoteBase }
     }
 }
