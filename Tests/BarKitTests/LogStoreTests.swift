@@ -162,3 +162,92 @@ final class LogStoreTests {
         #expect(!(LogDiagnostics.needsCollapse("短消息")))
     }
 }
+
+/// 批量落盘边界：显式 flush 同步性、按模块分文件、满批立即写、定时窗口自动刷盘。
+@MainActor
+@Suite("LogStore 批量落盘")
+struct LogStoreBatchPersistenceTests {
+    @Test("flush 同步落盘：返回后文件立即可读且按模块分开、保序")
+    func explicitFlushPersistsSynchronously() throws {
+        let temp = TempDirectory.make()
+        defer { temp.removeAll() }
+        let store = LogStore.live(directoryURL: temp.url)
+        store.append("alpha-1", level: .info, moduleID: "alpha")
+        store.append("alpha-2", level: .warning, moduleID: "alpha")
+        store.append("beta-1", level: .error, moduleID: "beta")
+        store.flush()
+
+        let alpha = try String(contentsOf: temp.url.appendingPathComponent("alpha.log"), encoding: .utf8)
+        let beta = try String(contentsOf: temp.url.appendingPathComponent("beta.log"), encoding: .utf8)
+        let app = try String(contentsOf: temp.url.appendingPathComponent("app.log"), encoding: .utf8)
+        #expect(app.contains("BarKit 启动"), Comment(rawValue: "宿主启动行经 flush 落盘"))
+        #expect(alpha.contains("[信息] alpha-1"))
+        #expect(alpha.contains("[警告] alpha-2"))
+        #expect(!(alpha.contains("beta-1")))
+        #expect(beta.contains("[错误] beta-1"))
+        #expect(!(beta.contains("alpha-")))
+        let first = try #require(alpha.range(of: "alpha-1"))
+        let second = try #require(alpha.range(of: "alpha-2"))
+        #expect(first.lowerBound < second.lowerBound, Comment(rawValue: "同批写入保持入队顺序"))
+        let firstLine = try #require(alpha.split(separator: "\n").first.map(String.init))
+        #expect(firstLine.hasPrefix("20"), Comment(rawValue: "时间戳形如 YYYY-MM-DD HH:MM:SS"))
+        #expect(firstLine.contains(" [信息] alpha-1"))
+    }
+
+    @Test("账本达到 128 条立即批量写；随后 flush 不重复落盘")
+    func batchSizeTriggersImmediateFlushWithoutDuplicates() async throws {
+        let temp = TempDirectory.make()
+        defer { temp.removeAll() }
+        let store = LogStore.live(directoryURL: temp.url)
+        let burstCount = 128
+        for index in 0..<burstCount {
+            store.append("burst-\(index)", level: .info, moduleID: "burst")
+        }
+        // 超过上限后自动触发过至少一次批量写；显式 flush 只补尾部，不得重复写已落盘条目
+        store.flush()
+        try await waitForFile(temp.url.appendingPathComponent("burst.log"), containing: "burst-127")
+        let text = try String(contentsOf: temp.url.appendingPathComponent("burst.log"), encoding: .utf8)
+        let lines = text.split(separator: "\n")
+        #expect(lines.count == burstCount, Comment(rawValue: "恰好 \(burstCount) 行，实际 \(lines.count) 行"))
+        let messages = lines.compactMap { line -> String? in
+            guard let range = line.range(of: "burst-") else { return nil }
+            return String(line[range.lowerBound...])
+        }
+        #expect(Set(messages).count == burstCount, Comment(rawValue: "无重复、无丢失"))
+        #expect(lines.first?.hasSuffix("burst-0") == true)
+        #expect(lines.last?.hasSuffix("burst-127") == true)
+    }
+
+    @Test("未显式 flush 时由 40ms 定时窗口自动刷盘")
+    func delayedFlushFiresWithoutExplicitFlush() async throws {
+        let temp = TempDirectory.make()
+        defer { temp.removeAll() }
+        let store = LogStore.live(directoryURL: temp.url)
+        store.append("delayed-1", level: .success, moduleID: "delayed")
+        try await waitForFile(temp.url.appendingPathComponent("delayed.log"), containing: "delayed-1", timeout: 2)
+        let text = try String(contentsOf: temp.url.appendingPathComponent("delayed.log"), encoding: .utf8)
+        #expect(text.contains("[成功] delayed-1"))
+    }
+
+    @Test("重复 flush 幂等：不会重复写入已落盘内容")
+    func repeatedFlushIsIdempotent() throws {
+        let temp = TempDirectory.make()
+        defer { temp.removeAll() }
+        let store = LogStore.live(directoryURL: temp.url)
+        store.append("once", level: .info, moduleID: "once")
+        store.flush()
+        store.flush()
+        let text = try String(contentsOf: temp.url.appendingPathComponent("once.log"), encoding: .utf8)
+        let occurrences = text.components(separatedBy: "once").count - 1
+        #expect(occurrences == 1)
+    }
+
+    private func waitForFile(_ url: URL, containing needle: String, timeout: TimeInterval = 2) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let text = try? String(contentsOf: url, encoding: .utf8), text.contains(needle) { return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(Bool(false), Comment(rawValue: "等待落盘超时：\(url.lastPathComponent) 未包含「\(needle)」"))
+    }
+}

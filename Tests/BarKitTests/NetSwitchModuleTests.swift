@@ -83,7 +83,7 @@ struct NetSwitchModuleTests {
         for location in ["Home", "Automatic"] {
             let shell = FakeNetSwitchShell()
             shell.current = location
-            let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil)
+            let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil, arpCacheLookup: { [:] })
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-ns-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: dir) }
             let bus = SystemEventBus(startMonitoring: false)
@@ -108,7 +108,7 @@ struct NetSwitchModuleTests {
         let shell = FakeNetSwitchShell()
         shell.current = "Automatic"
         shell.routerOnline = true
-        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil)
+        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil, arpCacheLookup: { [:] })
         let bus = SystemEventBus(startMonitoring: false)
         let owner = NSObject()
         var events: [SystemEvent] = []
@@ -149,7 +149,7 @@ struct NetSwitchModuleTests {
         let shell = FakeNetSwitchShell()
         shell.current = "Automatic"
         shell.failSwitch = true
-        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil)
+        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil, arpCacheLookup: { [:] })
         let bus = SystemEventBus(startMonitoring: false)
         let context = makeContext(dir: dir, bus: bus)
         let module = NetSwitchToolModule(context: context, manager: manager, store: store)
@@ -169,7 +169,7 @@ struct NetSwitchModuleTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("barkit-ns-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let shell = FakeNetSwitchShell()
-        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil)
+        let manager = NetSwitchNetworkManager(runner: shell.run, linkProbe: { _ in (true, "192.168.1.100") }, configSource: nil, arpCacheLookup: { [:] })
         let bus = SystemEventBus(startMonitoring: false)
         let context = makeContext(dir: dir, bus: bus)
         let module = NetSwitchToolModule(context: context, manager: manager)
@@ -304,7 +304,8 @@ struct NetSwitchSystemConfigTests {
         let manager = NetSwitchNetworkManager(
             runner: { _, args in calls.append(args.joined(separator: " ")); return (0, "") },
             linkProbe: { _ in (true, "192.168.1.100") },
-            configSource: source
+            configSource: source,
+            arpCacheLookup: { [:] }
         )
         #expect(manager.listLocations() == ["Automatic", "Home"])
         #expect(manager.getCurrentLocation() == "Home")
@@ -329,7 +330,8 @@ struct NetSwitchSystemConfigTests {
                 return (0, "")
             },
             linkProbe: { _ in (true, "192.168.1.100") },
-            configSource: source
+            configSource: source,
+            arpCacheLookup: { [:] }
         )
         let snap = manager.getInterfaceSnapshot(interface: "en0", serviceName: "Wi-Fi")
         #expect(snap.isManual)

@@ -27,19 +27,24 @@ public enum NetSwitchShell {
 public final class NetSwitchNetworkManager: @unchecked Sendable {
     public typealias Runner = (String, [String]) -> (status: Int32, output: String)
     public typealias LinkProbe = (String) -> (isActive: Bool, ip: String?)
+    public typealias ARPCacheLookup = () -> [String: String]
     private let run: Runner
     private let linkProbe: LinkProbe
     /// 只读查询优先走 preferences.plist（零 fork）；nil 表示仅使用 networksetup。
     private let configSource: NetSwitchSystemConfigSource?
+    /// 网关 MAC 优先查内核 ARP 表（零 fork）；未命中或与预期不符时回退 ping + arp 实测。
+    private let arpCacheLookup: ARPCacheLookup
 
     public init(
         runner: @escaping Runner = NetSwitchShell.run,
         linkProbe: LinkProbe? = nil,
-        configSource: NetSwitchSystemConfigSource? = NetSwitchSystemConfigReader.shared
+        configSource: NetSwitchSystemConfigSource? = NetSwitchSystemConfigReader.shared,
+        arpCacheLookup: ARPCacheLookup? = nil
     ) {
         self.run = runner
         self.linkProbe = linkProbe ?? { NetSwitchNetworkManager.realLinkProbe(interface: $0) }
         self.configSource = configSource
+        self.arpCacheLookup = arpCacheLookup ?? { NetSwitchARPCache.read() }
     }
 
     static func realLinkProbe(interface: String) -> (isActive: Bool, ip: String?) {
@@ -202,6 +207,16 @@ public final class NetSwitchNetworkManager: @unchecked Sendable {
 
     func probeRouter(ip: String, expectedMAC: String, retries: Int = 2) -> RouterProbeResult {
         let normalizedExpected = normalizeMAC(expectedMAC)
+        // 稳态快路径：网关 MAC 已在 ARP 表且与预期一致 —— 零 fork 直接命中，
+        // 跳过 ping（最多 1s 等待）与 arp 两个子进程。仅在明确匹配时短路；
+        // 缓存缺失或不匹配一律回退实测，避免陈旧条目误判。
+        if !normalizedExpected.isEmpty,
+           let cached = arpCacheLookup()[ip] {
+            let normalizedCached = normalizeMAC(cached)
+            if normalizedCached == normalizedExpected {
+                return RouterProbeResult(reachable: true, mac: normalizedCached, matchesExpected: true)
+            }
+        }
         for attempt in 1...max(1, retries) {
             let pingRes = run("/sbin/ping", ["-c", "1", "-t", "1", ip])
             if pingRes.status == 0 {
